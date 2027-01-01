@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Zork tape deck</title>
+<meta name="claude:search" content="Play the original Zork I, II and III text adventures in the browser from their open-source release. A Z-machine interpreter in a hardware-console look with light and dark themes, an automatic map that draws itself as you explore, quick save and quick load, undo, named saves, tap-a-word commands, a compass pad and auto-travel. A blank tape slot plays your own copies of other version 3 (.z3) Infocom-style games, kept privately. Interactive fiction player, like Frotz with an automapper.">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800&family=Barlow+Condensed:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+:root{--bg:#eef2f6;--panel:#fff;--panel2:#e7edf3;--well:#dde3ea;--line:#c4ccd6;--ink:#1f2733;--muted:#566272;--accent:#3b76b3;--accent-hi:#2f69a6;--teal:#157f78;--alert:#c0392b;--on:#fff;--glow:rgba(59,118,179,.16);--shadow:rgba(30,41,59,.18);--scrim:rgba(30,41,59,.4);
+--display:'Big Shoulders Display','Arial Narrow',Impact,sans-serif;--ui:'Barlow Condensed','Arial Narrow','Roboto Condensed',sans-serif;--mono:'JetBrains Mono',ui-monospace,Menlo,monospace;color-scheme:light}
+:root[data-scheme=dark]{--bg:#161814;--panel:#21241e;--panel2:#2a2e26;--well:#10120e;--line:#3a3f34;--ink:#ece5d3;--muted:#a5a692;--accent:#a8562f;--accent-hi:#dc8a50;--teal:#80c7b5;--alert:#e5553f;--on:#fff6e6;--glow:rgba(168,86,47,.3);--shadow:rgba(0,0,0,.5);--scrim:rgba(0,0,0,.62);color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:17px/1.35 var(--ui);overflow:hidden}
+button,input,textarea{font:inherit;color:inherit}button{cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.btn{min-height:44px;padding:6px 14px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;font-weight:600;letter-spacing:.02em;white-space:nowrap}
+.btn:hover{border-color:var(--muted)}.btn.go{background:var(--accent);border-color:var(--accent-hi);color:var(--on)}.btn[disabled]{opacity:.45;cursor:default}
+h1,h2,h3{font-family:var(--display);font-weight:800;line-height:1.05;margin:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#shelf{position:fixed;inset:0;overflow:auto;background:var(--bg);z-index:5;padding:20px max(16px,4vw) 32px}
+#shelf>div{max-width:1180px;margin:0 auto}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:6px}.top h1{font-size:clamp(34px,6vw,52px);margin-right:auto}
+#shelf p{max-width:60ch;margin:0 0 18px;color:var(--muted)}
+#tapes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px}
+.tape{display:flex;flex-direction:column;gap:10px}
+.tape>button:first-child{display:block;width:100%;padding:0;background:none;border:0;border-radius:14px;transition:transform .15s}
+.tape>button:first-child:hover{transform:translateY(-3px)}.tape svg{display:block;width:100%;filter:drop-shadow(0 5px 8px var(--shadow))}
+.tape .row{display:flex;gap:8px;align-items:center}.tape .row span{flex:1;color:var(--muted)}
+</style>
+<section id="shelf" aria-label="Choose a game"><div>
+  <div class="top"><h1>Zork tape deck</h1><claude-share hidden><button class="btn">Share</button></claude-share><button class="btn" data-do="scheme"></button></div>
+  <p>The three original games, running from the source release. Pick a tape, or load one of your own.</p>
+  <div id="tapes"></div><input type="file" id="file" hidden aria-label="Game file">
+</div></section>
+
+<style>
+#deck{height:100%;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr);max-width:1500px;margin:0 auto}
+#bar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;padding:8px 12px;align-items:center;border-bottom:1px solid var(--line)}
+#name{font:800 24px/1 var(--display);background:none;border:0;padding:0 6px 0 0;min-height:44px;display:flex;align-items:center;gap:7px;white-space:nowrap;max-width:min(46vw,420px)}
+#gname{overflow:hidden;text-overflow:ellipsis;line-height:1.2}#name svg{flex:none;width:34px;height:22px}#name .reel{transform-box:fill-box;transform-origin:center;transition:transform .5s}
+#lcd{order:9;flex:1 0 100%;display:flex;gap:14px;align-items:baseline;background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px 12px;font:500 14px/1.4 var(--mono)}
+#lcd b{flex:1;color:var(--accent-hi);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#lcd span{white-space:nowrap}
+#tools{display:flex;gap:6px;margin-left:auto}#tools .btn{padding:6px 10px}
+#story{overflow:auto;background:var(--panel);padding:14px 16px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+#log{max-width:72ch;margin:0 auto;font:400 var(--size,15px)/1.6 var(--face,var(--mono));overflow-wrap:break-word}
+#log[data-face=book]{--face:Georgia,'Iowan Old Style',serif}
+#upper{position:sticky;top:-14px;margin:-14px -16px 12px;padding:8px 16px;background:var(--well);border-bottom:1px solid var(--line);font:13px/1.2 var(--mono);overflow-x:auto;z-index:1}
+.turn{margin:0 0 1.1em}.cmd{color:var(--accent-hi);font-weight:700}.cmd::before{content:'› '}
+.out{white-space:pre-wrap}.out b{font-weight:700;color:var(--teal)}.note{color:var(--muted);font-family:var(--ui);font-size:16px}
+.w{cursor:pointer;border-bottom:1px dotted var(--muted)}.w:hover{background:var(--glow)}
+.armed .w{background:var(--glow);border-bottom-style:solid}
+#dock{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;padding:8px 12px calc(10px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line);background:var(--bg)}
+#form{grid-column:1/-1;display:flex;gap:8px}
+#cmd{flex:1;height:46px;padding:0 12px;font:500 16px var(--mono);background:var(--well);border:1px solid var(--line);border-radius:6px}
+#chips{grid-column:1/-1;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 -12px;padding:0 12px}
+#chips .btn{flex:none;padding:6px 12px}#chips span{align-self:center;white-space:nowrap;color:var(--muted)}
+#pad{display:grid;grid-template-columns:repeat(5,44px);grid-auto-rows:44px;gap:4px}
+#pad button{position:relative;padding:0;background:var(--panel2);border:1px solid var(--line);border-radius:6px;font-weight:600;font-size:16px;box-shadow:0 1px 0 var(--line)}
+#pad button:active{transform:translateY(1px);box-shadow:none}
+#pad button::after{content:'';position:absolute;left:50%;bottom:5px;width:12px;height:3px;margin-left:-6px;border-radius:2px;background:transparent}
+#pad .walked::after{background:var(--teal)}#pad .blocked{color:var(--muted)}#pad .blocked::after{background:var(--alert);opacity:.6}#pad .hint::after{background:transparent;box-shadow:inset 0 0 0 1px var(--teal)}
+#miniwrap{position:relative;display:block;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--well);overflow:hidden;height:140px}
+#miniwrap svg{position:absolute;inset:0;width:100%;height:100%}
+#mapview{position:fixed;inset:0;z-index:4;background:var(--bg);display:none;grid-template-rows:auto minmax(0,1fr) auto}
+.mapopen #mapview{display:grid}
+#mapbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 12px}#mapbar h2{font-size:24px;margin-right:auto}
+#level{min-width:78px;text-align:center;font:500 14px var(--mono)}
+#mapbox{position:relative;background:var(--well);border-block:1px solid var(--line);overflow:hidden;touch-action:none}
+#map{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
+#zoom{position:absolute;right:10px;bottom:10px;display:grid;gap:6px}#zoom .btn{width:44px;padding:0;font-size:20px}
+#info{padding:10px 12px calc(12px + env(safe-area-inset-bottom,0px));max-height:44vh;overflow:auto}
+#info h3{font-size:22px;margin-bottom:4px}#info p{margin:0 0 8px;color:var(--muted)}
+#info .row{display:flex;gap:8px;flex-wrap:wrap}#info input{flex:1 1 130px;height:44px;padding:0 10px;font-size:16px;background:var(--well);border:1px solid var(--line);border-radius:6px}
+svg text{font-family:var(--ui);font-weight:600}
+.r rect{fill:var(--panel);stroke:var(--muted);stroke-width:1.2}.r text{fill:var(--ink);font-size:14px;text-anchor:middle}
+.r.here rect{fill:var(--accent);stroke:var(--accent-hi);stroke-width:2.5}.r.here text{fill:var(--on)}.r.sel rect{stroke:var(--teal);stroke-width:3}
+.r{cursor:pointer}.e{fill:none;stroke:var(--muted);stroke-width:2}.e.dash{stroke-dasharray:5 5}.h{fill:var(--well);stroke:var(--teal);stroke-width:2}
+.tag{fill:var(--teal);font-size:13px;text-anchor:middle;paint-order:stroke;stroke:var(--well);stroke-width:4px}.r .item{fill:var(--teal);stroke:var(--panel)}
+body.typing:not(.wide) #pad,body.typing:not(.wide) #miniwrap{display:none}
+@media (min-width:820px){
+ #deck{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) minmax(330px,42%)}
+ #lcd{order:0;flex:1 1 200px}#story{grid-area:2/1}#dock{grid-area:3/1/4/2;grid-template-columns:minmax(0,1fr)}
+ #miniwrap{display:none}#mapview{position:static;z-index:0;display:grid;grid-area:2/2/4/3;border-left:1px solid var(--line)}
+ #pad{grid-template-columns:repeat(5,minmax(44px,92px))}[data-do=closemap]{display:none}#info{max-height:260px}
+}
+@media (min-width:820px) and (max-height:760px){#pad{grid-auto-rows:34px}}
+#pad [data-say=look],#pad [data-say=wait],#pad [data-say=again],#pad [data-say=down]{font-size:15px;letter-spacing:-.02em}
+@media (max-width:480px){#bar{gap:6px;padding:6px 10px}#tools{gap:4px}#tools .btn{padding:6px 7px;font-size:15px;letter-spacing:0}#name{font-size:19px;gap:4px;padding:0;max-width:calc(100% - 232px)}#name svg{width:26px}#mapbar h2{display:none}#mapbar{flex-wrap:nowrap}#arrange{margin-left:auto}#level{min-width:66px}}
+</style>
+<main id="deck">
+  <header id="bar">
+    <button id="name" data-do="shelf" aria-label="Back to the tapes"><svg viewBox="0 0 34 22" aria-hidden="true"><rect x="1" y="1" width="32" height="20" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><g class="reel"><circle cx="11" cy="11" r="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 6v4M7 13l3-1M15 13l-3-1" stroke="currentColor" stroke-width="1.5"/></g><g class="reel"><circle cx="23" cy="11" r="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M23 6v4M19 13l3-1M27 13l-3-1" stroke="currentColor" stroke-width="1.5"/></g></svg><span id="gname">Zork</span></button>
+    <div id="lcd" aria-live="off"><b id="room">No tape</b><span id="score"></span><span id="moves"></span></div>
+    <div id="tools"><button class="btn" data-do="undo" id="undo">Undo</button><button class="btn go" data-do="qsave">Save</button><button class="btn" data-do="qload" id="qload">Load</button><button class="btn" data-do="menu" aria-label="Menu: all saves and settings">Menu</button></div>
+  </header>
+  <section id="story" aria-label="Story" tabindex="0"><pre id="upper" hidden></pre><div id="log" role="log"></div></section>
+  <section id="dock" aria-label="Controls">
+    <form id="form"><input id="cmd" aria-label="Your command" placeholder="What now?" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send"><button class="btn go">Enter</button></form>
+    <div id="chips"></div>
+    <div id="pad" role="group" aria-label="Compass"></div>
+    <button id="miniwrap" data-do="openmap" aria-label="Open the map"><svg id="mini" aria-hidden="true"></svg></button>
+  </section>
+  <section id="mapview" aria-label="Map">
+    <div id="mapbar"><h2>Map</h2><button class="btn" data-do="lvup" aria-label="Level above">▲</button><span id="level"></span><button class="btn" data-do="lvdown" aria-label="Level below">▼</button><button class="btn" data-do="arrange" id="arrange" aria-pressed="false">Arrange</button><button class="btn go" data-do="closemap">Done</button></div>
+    <div id="mapbox"><svg id="map" role="img" aria-label="Map of the rooms you have visited"></svg><div id="zoom"><button class="btn" data-do="zin" aria-label="Zoom in">+</button><button class="btn" data-do="zout" aria-label="Zoom out">−</button><button class="btn" data-do="center" aria-label="Center on me">◎</button></div></div>
+    <div id="info"></div>
+  </section>
+</main>
+
+<style>
+dialog{width:min(560px,calc(100% - 24px));max-height:88%;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);padding:18px;box-shadow:0 12px 40px var(--shadow)}
+dialog::backdrop{background:var(--scrim)}dialog h2{font-size:30px;margin-bottom:10px}dialog h3{font-size:21px;margin:20px 0 8px}
+dialog .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}dialog input{flex:1 1 180px;height:44px;padding:0 10px;font-size:16px;background:var(--well);border:1px solid var(--line);border-radius:6px}
+.slot{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}.slot div{flex:1}.slot small{display:block;color:var(--muted);font-size:15px}
+dialog pre{white-space:pre-wrap;font:13px/1.5 var(--mono)}dialog a{color:var(--accent-hi)}
+#toast{position:fixed;left:50%;top:calc(128px + env(safe-area-inset-top,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:8px;font-weight:600;z-index:20;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90%}#toast.on{opacity:1}
+</style>
+<dialog id="dlg"></dialog><div id="toast" role="status"></div>
+
+<script src="zmachine.js"></script>
+<script src="atlas.js"></script>
+<script src="player.js"></script>
+</body>
+</html>

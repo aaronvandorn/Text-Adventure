@@ -1,0 +1,6 @@
+# Game files you own stay out of the repo
+*.z[1-8]
+*.zblorb
+*.dat
+*.DAT
+node_modules/
