@@ -36,7 +36,7 @@ Under "Make your own" on the shelf, start an adventure or a choice story, or ope
 - **Scenes**: text with a list of choices. Link scenes for a whole story, or attach one to a person as a conversation
 - **Story**: title, problem check, robot playtest, and export
 
-Exported `.z3` files play in this deck, Frotz and other Z-machine players. Limits come from the format: 255 rooms and things (two are reserved) and 128 KB. The parser and standard actions are new code, not taken from Zork.
+The Claude artifact saves exports inside a `.zip`, which the blank tape can open directly; GitHub Pages saves the `.z3` itself. Exported `.z3` files play in this deck, Frotz and other Z-machine players. Limits come from the format: 255 rooms and things (two are reserved) and 128 KB. The parser and standard actions are new code, not taken from Zork.
 
 ## Saves
 

@@ -76,10 +76,30 @@ const tapes = {
   },
   async sync() { for (const k of store.keys('tape-')) if (!store.get(k).up) { const id = k.slice(5); try { await this.upload(id, await this.get(id)); } catch {} } },
 };
+// Just enough zip: the artifact can save .zip but not .z3, and people often have games zipped
+function zipOne(name, data) {
+  const crc = d => { let c = -1; for (const x of d) { c ^= x; for (let i = 0; i < 8; i++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0); } return ~c >>> 0; };
+  const n = new TextEncoder().encode(name), le = (v, k) => Array.from({ length: k }, (_, i) => Math.floor(v / 256 ** i) & 255), L = data.length;
+  const info = [...le(20, 2), 0, 0, 0, 0, 0, 0, 0x21, 0x54, ...le(crc(data), 4), ...le(L, 4), ...le(L, 4), ...le(n.length, 2), 0, 0];
+  const head = [0x50, 0x4b, 3, 4, ...info, ...n], dir = [0x50, 0x4b, 1, 2, 20, 0, ...info, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...n];
+  return new Blob([new Uint8Array(head), data, new Uint8Array([...dir, 0x50, 0x4b, 5, 6, 0, 0, 0, 0, 1, 0, 1, 0, ...le(dir.length, 4), ...le(head.length + L, 4), 0, 0])]);
+}
+async function unzipGame(buf) { // the first file inside that looks like a game or a project
+  const b = new Uint8Array(buf), v = new DataView(b.buffer, b.byteOffset, b.length); let e = b.length - 22; while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw Error('That zip file is damaged.');
+  for (let i = 0, at = v.getUint32(e + 16, true), n = v.getUint16(e + 10, true); i < n && v.getUint32(at, true) === 0x02014b50; i++) {
+    const how = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true), full = v.getUint32(at + 24, true), nl = v.getUint16(at + 28, true), name = new TextDecoder().decode(b.subarray(at + 46, at + 46 + nl)), h = v.getUint32(at + 42, true);
+    at += 46 + nl + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+    if (!/\.(z[1-8]|dat|zblorb|zlb|json)$/i.test(name) || full > 4e6) continue;
+    const s = h + 30 + v.getUint16(h + 26, true) + v.getUint16(h + 28, true), raw = b.slice(s, s + size);
+    const out = how === 0 ? raw : how === 8 ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : null;
+    if (out) return new File([out], name.split('/').pop());
+  }
+  throw Error('There is no game file in that zip.');
+}
 // Find the story inside whatever file was picked, or say plainly why it cannot be played.
 function readTape(buf) {
   let b = new Uint8Array(buf); const str = (a, n) => String.fromCharCode(...b.subarray(a, a + n)), u32 = a => b[a] * 16777216 + (b[a + 1] << 16) + (b[a + 2] << 8) + b[a + 3];
-  if (str(0, 2) === 'PK') throw Error('That is a zip archive. Unzip it first, then pick the game file inside.');
   if (str(0, 4) === 'FORM' && str(8, 4) === 'IFRS') { // a Blorb package
     let at = 12, found = null; while (at + 8 <= b.length) { const n = u32(at + 4); if (str(at, 4) === 'ZCOD') { found = b.slice(at + 8, at + 8 + n); break; } at += 8 + n + (n & 1); }
     if (!found) throw Error('That package has no Z-machine game in it.'); b = found;
@@ -110,6 +130,7 @@ function guessTitle(bytes, file) {
 let pending = null;
 async function picked(file) {
   if (!file) return;
+  if (file.size < 2e7) { const h = new Uint8Array(await file.slice(0, 2).arrayBuffer()); if (h[0] === 80 && h[1] === 75) try { file = await unzipGame(await file.arrayBuffer()); } catch (e) { return toast(e.message); } }
   if (/\.json$/i.test(file.name) || file.type === 'application/json') { try { return Author.open(Author.clean(JSON.parse(await file.text()))); } catch { return toast('That is not a project file from this page'); } }
   let t; try { if (file.size > 4e6) throw Error('That file is too big to be one of these games.'); t = readTape(await file.arrayBuffer()); } catch (e) { return dialog(`<h2>That tape won’t play</h2><p>${esc(e.message)}</p><div class="row"><button class="btn go" data-do="pick">Pick another file</button><button class="btn" data-do="close">Close</button></div>`); }
   const old = store.get('tape-' + t.id); if (old) { await tapes.put(t.id, t.bytes); return open(t.id); }
@@ -500,14 +521,14 @@ function drawShelf() {
   }).join('') + store.keys('tape-').map(k => {
     const id = esc(k.slice(5)), m = store.get(k), [at, go] = place(k.slice(5));
     return `<div class="tape"><button data-tape="${id}" aria-label="Play ${esc(m.title)}">${cassette(id, m)}</button><div><h2>${esc(m.title)}</h2>${m.mine ? 'Made here' : 'Your own copy'}</div><div class="row"><span>${at}</span><button class="btn" data-edit="${id}">Edit</button><button class="btn go" data-tape="${id}">${go}</button></div></div>`;
-  }).join('') + `<div class="tape"><button data-do="pick" aria-label="Load a game file">${cassette(0, {})}</button><div><h2>Blank tape</h2>Play another Infocom game you own</div><div class="row"><span>.z3, .dat or .zblorb file</span><button class="btn go" data-do="pick">Load file</button></div></div>`;
+  }).join('') + `<div class="tape"><button data-do="pick" aria-label="Load a game file">${cassette(0, {})}</button><div><h2>Blank tape</h2>Play another Infocom game you own</div><div class="row"><span>.z3, .dat, .zblorb or .zip</span><button class="btn go" data-do="pick">Load file</button></div></div>`;
   Author.shelf();
 }
 // Put a finished story from the editor on the shelf like any other tape
 async function addTape(bytes, title) { const t = readTape(bytes.slice().buffer); store.put('tape-' + t.id, { title, mine: 1 }); await tapes.put(t.id, t.bytes); drawShelf(); return t.id; }
 async function saveFile(name, data, type) {
   const d = window.claude?.use ? await claude.use('downloads') : null;
-  if (d) { try { await d.save({ filename: name, data: new Blob([data], { type }) }); return true; } catch { return false; } }
+  if (d) { if (/\.z3$/.test(name)) { data = zipOne(name, data); name = name.replace(/z3$/, 'zip'); } try { await d.save({ filename: name, data: new Blob([data], { type }) }); return true; } catch { return false; } }
   if (window.claude?.use) return false;
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); return true;
 }
