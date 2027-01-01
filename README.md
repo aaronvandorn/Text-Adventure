@@ -7,7 +7,7 @@ A browser player for Zork I, II and III, running the unmodified compiled games f
 - **Quick save and load**, with the two previous quick saves kept, plus named saves, an autosave after every move, turn-by-turn undo, and rewind by any number of moves
 - **Automatic map** that draws only the rooms you have visited, on several levels, with room names, notes, dropped items and one-tap travel
 - **Phone controls**: compass pad, verb buttons and tap-a-word commands
-- **Blank tape**: load your own copy of another version 3 (`.z3`) game. The map works out its rooms, directions and player by itself
+- **Blank tape**: load your own copy of another Z-machine game, from Infocom's to modern Inform ones (`.z3`, `.z4`, `.z5`, `.z7`, `.z8`, and the same inside `.zblorb` or `.zip`). For `.z3` games the map works out the rooms, directions and player by itself; later formats don't have a map yet. Version 6 (graphical) games, color, sound and real-time play aren't supported
 - **Make your own**: an editor for typed-command games, choice-based stories, or both in one, with no code
 - Light and dark themes
 
@@ -19,6 +19,7 @@ A browser player for Zork I, II and III, running the unmodified compiled games f
 | `player.js` | Story, controls, saves, map drawing, the tape shelf |
 | `atlas.js` | What the map knows, and how it learns from the running game |
 | `zmachine.js` | Version 3 Z-machine interpreter |
+| `zmachine5.js` | Versions 4, 5, 7 and 8: bigger tables, more instructions, an upper window and single-key input |
 | `story1.js` to `story3.js` | The Zork I, II and III story files, base64 encoded |
 | `author.js` | The editor: map, things, rules, scenes, checks, robot playtest |
 | `library.js` | The parser, standard actions and choice scenes built into every exported game, and the step that turns a project into a story |

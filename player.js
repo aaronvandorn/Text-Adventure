@@ -57,7 +57,8 @@ const tapes = {
   async upload(id, bytes) {
     if (!this.cloud) return;
     let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    try { await this.cloud(id).set({ b: btoa(s) }); store.put('tape-' + id, { ...store.get('tape-' + id), up: 1 }); } catch {}
+    const b = btoa(s), part = 180000, n = Math.ceil(b.length / part); // one saved document holds at most 256 KB
+    try { for (let i = n - 1; i >= 0; i--) await this.cloud(id + (i ? '-' + i : '')).set(i ? { b: b.slice(i * part, (i + 1) * part) } : { b: b.slice(0, part), n }); store.put('tape-' + id, { ...store.get('tape-' + id), up: 1 }); } catch {}
   },
   async get(id) {
     if (this.mem.has(id)) return this.mem.get(id);
@@ -65,14 +66,15 @@ const tapes = {
     if (!b) { // first time on this device: wait for the private cloud copy
       await Promise.race([store.connected, new Promise(r => setTimeout(r, 12000))]);
       const d = this.cloud && (await this.cloud(id).get()).data(); if (!d) throw Error('missing');
-      b = Uint8Array.from(atob(d.b), c => c.charCodeAt(0)); this.idb('readwrite', s => s.put(b, id)).catch(() => {});
+      let all = d.b; for (let i = 1; i < (d.n || 1); i++) all += (await this.cloud(id + '-' + i).get()).data().b;
+      b = Uint8Array.from(atob(all), c => c.charCodeAt(0)); this.idb('readwrite', s => s.put(b, id)).catch(() => {});
     }
     this.mem.set(id, b); return b;
   },
   async remove(id) {
     for (const k of store.keys('g' + id + '-')) store.del(k);
     store.del('tape-' + id); this.mem.delete(id); if (LS.get('last') === id) LS.set('last', 0);
-    try { await this.idb('readwrite', s => s.delete(id)); } catch {} try { await this.cloud?.(id).delete(); } catch {}
+    try { await this.idb('readwrite', s => s.delete(id)); } catch {} try { if (this.cloud) for (let i = 0, n = Math.min(8, (await this.cloud(id).get()).data()?.n || 1); i < n; i++) await this.cloud(id + (i ? '-' + i : '')).delete(); } catch {}
   },
   async sync() { for (const k of store.keys('tape-')) if (!store.get(k).up) { const id = k.slice(5); try { await this.upload(id, await this.get(id)); } catch {} } },
 };
@@ -105,18 +107,20 @@ function readTape(buf) {
     if (!found) throw Error('That package has no Z-machine game in it.'); b = found;
   }
   const w = a => (b[a] << 8) | b[a + 1];
-  const size = w(26) * 2;
+  const size = w(26) * (b[0] < 4 ? 2 : b[0] < 6 ? 4 : 8);
   if (b.length < 1024 || b[0] < 1 || b[0] > 8 || w(14) < 64 || w(14) > b.length || w(8) > b.length || !/^[\x20-\x7e\0]{6}$/.test(str(18, 6))) throw Error('That does not look like an Infocom-style game file.');
-  if (b[0] !== 3) throw Error('That game uses version ' + b[0] + ' of the format. This deck plays version 3 (.z3) files.');
+  if (b[0] === 6) throw Error('That is one of the graphical games (version 6), which this deck can’t play.');
+  if (b[0] < 3) throw Error('That game uses version ' + b[0] + ', an early format this deck can’t play. Later releases of the same game usually work.');
   if (size > b.length) throw Error('That file is cut short, so part of the game is missing.');
   if (size) b = b.slice(0, size);
   let sum = 0; for (let i = 64; i < b.length; i++) sum = (sum + b[i]) & 65535;
   return { bytes: b, damaged: !!size && sum !== w(28), id: 'u' + w(2) + 'x' + str(18, 6).replace(/[^A-Za-z0-9]/g, '_') + 'x' + sum.toString(16) };
 }
+function intro(g) { let out = g.start(); for (let i = 0; i < 4 && g.z.state === 'key' && !/copyright|\(c\)|interactive/i.test(out); i++) out += '\n' + (g.key(32) || ''); return ZS.strip(out); }
 function guessTitle(bytes, file) {
   const name = cap(file.replace(/\.[^.]*$/, '').replace(/[_-]+/g, ' ').trim() || 'Untitled');
   try {
-    const g = new Game('u', bytes, new Atlas(), ZMachine, { info: {} }), L = g.start().split('\n').map(s => s.trim()).filter(Boolean);
+    const g = new Game('u', bytes, new Atlas(), ZMachine, { info: {} }), L = intro(g).split('\n').map(s => s.trim()).filter(Boolean);
     // Usually the line just above the "interactive fiction" and copyright lines
     const i = L.findIndex(s => /^copyright|\(c\)|interactive (fiction|story|mystery|fantasy|horror)|interlogic/i.test(s));
     const legal = s => /^(an? )?(infocom )?inter(active|logic)|^copyright|\(c\)/i.test(s);
@@ -184,6 +188,7 @@ function playDraft(bytes, title) {
 function begin() {
   ahead = null;
   game.authored = String.fromCharCode(...game.z.orig.subarray(56, 64)) === 'TAPEDECK';
+  document.body.classList.toggle('nomap', game.big);
   document.body.classList.toggle('choicey', game.authored && !game.study?.infocom);
   view.sel = 0; history = turns.map(t => t.cmd).filter(Boolean); hist = history.length;
   $('shelf').hidden = true; $('gname').textContent = game.info.title;
@@ -204,15 +209,25 @@ const progress = s => s.status || 'move ' + s.moves;
 function stamp(name) { return { name, room: game.atlas.title(game.here) || game.room, status: game.status.filter(Boolean).join(', '), st: game.save(), last: turns[turns.length - 1]?.out || '' }; }
 
 /* ---------- story text ---------- */
+const wordy = line => line.split(/([A-Za-z][A-Za-z'-]*)/).map((w, i) => { const e = i % 2 && game.z.lookup(w); return e && e.flags & 128 && !/^(..?|you|your|him|her|his|its|the|and|can|all|for|with|that|this|them|number)$/i.test(w) ? '<span class="w">' + esc(w) + '</span>' : esc(w); }).join('');
 function prose(out) {
-  const body = out.replace(/\s*>\s*$/, '').replace(/^\n+/, ''), names = new Set(Object.values(game.atlas.rooms).map(r => r.n));
-  return body.split('\n').map(line => { const c = game.authored && /^(\d+)\. (.+)$/.exec(line); return c ? `<button class="choice" data-say="${c[1]}">${esc(c[2])}</button>` : (names.has(line.trim()) ? '<b>' + esc(line) + '</b>' :
-    line.split(/([A-Za-z][A-Za-z'-]*)/).map((w, i) => { const e = i % 2 && game.z.lookup(w); return e && e.flags & 128 && !/^(it|me|you|your|him|her|i|my|number)$/i.test(w) ? '<span class="w">' + esc(w) + '</span>' : esc(w); }).join('')); }).join('\n').replace(/<\/button>\n/g, '</button>');
+  const names = new Set(Object.values(game.atlas.rooms).map(r => r.n)), M = '\ue000-\ue00f';
+  const body = out.replace(new RegExp(`[\\s${M}]*>[\\s${M}]*$`), '').replace(new RegExp(`^[\\n${M}]+`), m => m.replace(/\n/g, '')).replace(/\n{4,}/g, '\n\n\n');
+  const plain = t => t.split('\n').map(line => { const c = game.authored && /^(\d+)\. (.+)$/.exec(line); return c ? `<button class="choice" data-say="${c[1]}">${esc(c[2])}</button>` : names.has(line.trim()) ? '<b>' + esc(line) + '</b>' : wordy(line); }).join('\n').replace(/<\/button>\n/g, '</button>');
+  if (!/[\ue000-\ue011]/.test(body)) return plain(body);
+  let style = 0; // later games mark bold, italic, reversed and fixed-width text, and put quotations in boxes
+  return body.split(/([\ue000-\ue00f]|\ue010[^\ue011]*\ue011)/).map(t => {
+    if (!t) return ''; const c = t.charCodeAt(0);
+    if (c === 0xe010) return '<pre class="box">' + esc(ZS.strip(t)) + '</pre>';
+    if (c >= 0xe000 && c < 0xe010) { style = c - 0xe000; return ''; }
+    let h = plain(t); if (!t.trim()) return h;
+    if (style & 8) h = '<span class="fx">' + h + '</span>'; if (style & 4) h = '<i>' + h + '</i>'; if (style & 2) h = '<b>' + h + '</b>'; if (style & 1) h = '<mark>' + h + '</mark>'; return h;
+  }).join('');
 }
 const choiceText = n => [...$('log').querySelectorAll('.turn:last-child .choice')].find(b => b.dataset.say === n)?.textContent;
 const retire = () => $('log').querySelectorAll('.turn:not(:last-child) .choice').forEach(b => b.disabled = true);
 function turnHTML(t) {
-  const died = /\*{4}\s+You have died/.test(t.out || '');
+  const died = /\*{3,4}\s+You have died/.test(ZS.strip(t.out));
   return '<div class="turn">' + (t.cmd ? '<div class="cmd">' + esc(t.label || t.cmd) + '</div>' : '') + (t.note ? '<div class="note">' + esc(t.note) + '</div>' : '') +
     (t.out ? '<div class="out">' + prose(t.out) + '</div>' : '') + (died ? '<p><button class="btn" data-do="undo">Undo that turn</button> <button class="btn" data-do="rewind">Rewind further…</button></p>' : '') + '</div>';
 }
@@ -226,7 +241,17 @@ function addTurn(t) {
 
 /* ---------- playing ---------- */
 function expand(line) { return game.z.words.has('x') ? line : line.replace(/(^|[.,]\s*|\bthen\s+)x(?=\s)/gi, '$1examine'); }
+// A later game waiting for one key. What it prints joins the turn already on screen.
+function press(code) {
+  if (!game || game.z.state !== 'key') return;
+  const out = game.key(code); $('cmd').value = ''; if (out === null) return toast('That key crashes the game, so it was ignored.');
+  played = true; ahead = null; const t = turns[turns.length - 1], el = $('log').lastChild;
+  if (ZS.strip(out).trim()) { const was = el.offsetHeight, s = $('story'); t.out = (t.out || '').replace(/\s*$/, '\n\n') + out; el.outerHTML = turnHTML(t); const now = $('log').lastChild; s.scrollTop = now.offsetHeight - was > s.clientHeight - 30 ? now.offsetTop - s.offsetTop + was - 30 : 1e9; }
+  if (game.ended) t.note ||= 'The game has ended. Undo, rewind, load a save, or restart.';
+  refresh(true); autosave();
+}
 function play(raw) {
+  if (game?.z.state === 'key') return press(raw ? raw.charCodeAt(0) : 13);
   const line = raw.trim().replace(/\s+/g, ' '); if (!line || !game) return;
   if (history[history.length - 1] !== line) history.push(line); hist = history.length;
   $('cmd').value = ''; arm('');
@@ -299,7 +324,11 @@ function arm(verb) {
 }
 function refresh(follow) {
   $('room').textContent = game.room; [$('score').textContent, $('moves').textContent] = game.status;
-  $('upper').textContent = game.z.split ? game.z.upper : ''; $('upper').hidden = !$('upper').textContent.trim();
+  const waiting = game.z.state === 'key'; document.body.classList.toggle('keys', waiting); $('cmd').placeholder = waiting ? 'Press any key' : 'What now?';
+  let top = game.big ? game.z.view.slice() : [game.z.split ? game.z.upper : ''];
+  if (game.big) { while (top.length && !top[0].trim()) top.shift(); const n = top.filter(r => r.trim()).length; if (n < 2 || (!waiting && n < 4)) top.shift(); while (top.length && !top[0].trim()) top.shift(); const pad = Math.min(...top.filter(r => r.trim()).map(r => r.search(/\S/))); top = top.map(r => r.slice(pad)); if (n < 4 && !waiting) top = top.map(r => r.replace(/ {4,}/g, '    ')); }
+  const wide = Math.max(1, ...top.map(r => r.length)); $('upper').textContent = top.join('\n').trimEnd(); $('upper').hidden = !$('upper').textContent.trim();
+  $('upper').style.fontSize = game.big ? Math.max(7, Math.min(14, ($('story').clientWidth - 34) / wide / .605)) + 'px' : '';
   $('undo').disabled = !game.undos.length; $('qload').disabled = !store.docs[K('q0')] || !!store.docs[K('q0')].del;
   const a = game.atlas, hints = prefs.hints ? new Set(game.untried(game.here)) : new Set(), back = new Map(game.back(game.here));
   for (const b of $('pad').querySelectorAll('[data-dir]')) {
@@ -421,7 +450,7 @@ function menu() {
   <form class="row" id="slotform"><input id="slotname" aria-label="Name for this save" maxlength="50" value="${esc(game.atlas.title(game.here) || game.room)}"><button class="btn go">Save here</button></form>
   ${ks.map(k => { const s = store.get(k); return `<div class="slot"><div>${esc(s.name)}<small>${esc(s.room)}, ${esc(progress(s))}, ${esc(when(store.time(k)))}</small></div><button class="btn" data-load="${esc(k)}">Load</button><button class="btn" data-del="${esc(k)}" aria-label="Delete ${esc(s.name)}">✕</button></div>`; }).join('') || '<p>No saves yet. The game also keeps your place by itself after every move.</p>'}
   <h3>Display</h3><div class="row"><button class="btn" data-do="scheme"></button><button class="btn" data-do="smaller">Smaller text</button><button class="btn" data-do="larger">Larger text</button><button class="btn" data-do="face">${prefs.face === 'mono' ? 'Book type' : 'Terminal type'}</button></div>
-  <h3>Map</h3><div class="row"><button class="btn" data-do="hints">${prefs.hints ? 'Hide' : 'Show'} untried exits</button></div>
+  ${game.big ? '' : '<h3>Map</h3>'}<div class="row"${game.big ? ' hidden' : ''}><button class="btn" data-do="hints">${prefs.hints ? 'Hide' : 'Show'} untried exits</button></div>
   <h3>Game</h3><div class="row"><button class="btn" data-do="rewind">Rewind…</button><button class="btn" data-do="restart">Restart</button><button class="btn" data-do="copy">Copy transcript</button><button class="btn" data-do="shelf">Change tape</button><button class="btn" data-do="about">About</button></div>
   <h3>Keyboard</h3><p>Up and down recall commands. Ctrl+S saves. Type “rewind 5” to go back five moves. With an empty line, Ctrl+Z undoes and the number pad walks. “x” means examine.</p>`);
   applyPrefs();
@@ -449,14 +478,14 @@ const act = {
   qload() { loadSave(K('q0')); },
   restart() { dialog(`<h2>Restart ${esc(game.info.title)}?</h2><p>Your current place is kept as a save, in case you want it back.</p><div class="row"><button class="btn go" data-do="again1">Keep my map</button><button class="btn" data-do="again0">Blank map</button><button class="btn" data-do="close">Cancel</button></div>`); },
   again1() { restart(true); }, again0() { restart(false); },
-  openmap() { document.body.classList.add('mapopen'); $('cmd').blur(); view.sel = 0; center(); drawMaps(); }, closemap() { document.body.classList.remove('mapopen'); },
+  openmap() { if (game?.big) return toast('Maps don’t work with this kind of game yet.'); document.body.classList.add('mapopen'); $('cmd').blur(); view.sel = 0; center(); drawMaps(); }, closemap() { document.body.classList.remove('mapopen'); },
   lvup() { view.z++; view.sel = 0; drawMaps(); }, lvdown() { view.z--; view.sel = 0; drawMaps(); },
   arrange() { view.arrange = !view.arrange; $('arrange').setAttribute('aria-pressed', view.arrange); $('arrange').classList.toggle('go', view.arrange); toast(view.arrange ? 'Drag rooms to move them' : 'Rooms locked'); },
   zin() { zoom(1.3); place(); }, zout() { zoom(1 / 1.3); place(); }, center() { view.sel = 0; center(); drawMaps(); },
-  async copy() { try { await navigator.clipboard.writeText(turns.map(t => (t.cmd ? '> ' + t.cmd + '\n' : '') + (t.note ? t.note + '\n' : '') + (t.out || '').replace(/\s*>\s*$/, '')).join('\n\n')); toast('Transcript copied'); } catch { toast('Copying is blocked here'); } },
+  async copy() { try { await navigator.clipboard.writeText(turns.map(t => (t.cmd ? '> ' + t.cmd + '\n' : '') + (t.note ? t.note + '\n' : '') + ZS.strip(t.out).replace(/\s*>\s*$/, '')).join('\n\n')); toast('Transcript copied'); } catch { toast('Copying is blocked here'); } },
   about() {
     dialog(`<div class="row"><h2 style="flex:1;margin:0">About</h2><button class="btn" data-do="close">Close</button></div>
-    <p>Zork was written by Marc Blank, Dave Lebling, Bruce Daniels and Tim Anderson, and published by Infocom. This page runs the unmodified compiled files from the open-source release of <a href="https://github.com/historicalsource/zork1">Zork I</a>, <a href="https://github.com/historicalsource/zork2">Zork II</a> and <a href="https://github.com/historicalsource/zork3">Zork III</a>, <a href="https://opensource.microsoft.com/blog/2025/11/20/preserving-code-that-shaped-generations-zork-i-ii-and-iii-go-open-source/">announced by Microsoft</a> in November 2025. The player, map and artwork are new. The blank tape plays your own copies of other version 3 games; none are included, because only the Zork trilogy has been released under an open license. This is an unofficial page; the Zork name and trademark belong to their owners.</p>
+    <p>Zork was written by Marc Blank, Dave Lebling, Bruce Daniels and Tim Anderson, and published by Infocom. This page runs the unmodified compiled files from the open-source release of <a href="https://github.com/historicalsource/zork1">Zork I</a>, <a href="https://github.com/historicalsource/zork2">Zork II</a> and <a href="https://github.com/historicalsource/zork3">Zork III</a>, <a href="https://opensource.microsoft.com/blog/2025/11/20/preserving-code-that-shaped-generations-zork-i-ii-and-iii-go-open-source/">announced by Microsoft</a> in November 2025. The player, map and artwork are new. The blank tape plays your own copies of other Z-machine games (versions 3, 4, 5, 7 and 8); none are included, because only the Zork trilogy has been released under an open license. This is an unofficial page; the Zork name and trademark belong to their owners.</p>
     <p>Saves stay in this browser. When you are signed in, a private copy also follows you to your other devices.</p><h3>License for the games</h3>
     <pre>MIT License
 
@@ -483,6 +512,7 @@ addEventListener('click', e => {
   else if (d.dir) play(game.say(d.dir));
   else if (d.back) { dlg.close(); rewind(+d.back); }
   else if (d.by) { const i = $('rewindn'); i.value = Math.max(1, Math.min(+i.max, (+i.value || 0) + +d.by)); }
+  else if (d.key) press(+d.key);
   else if (d.say) play(d.say);
   else if ('verb' in d) { arm(d.verb); $('cmd').value = d.verb ? d.verb + ' ' : ''; }
   else if (d.obj) play(armed + ' ' + d.obj);
@@ -508,7 +538,9 @@ addEventListener('submit', e => {
 let stick = true;
 $('story').addEventListener('scroll', () => { const s = $('story'); if (s.clientHeight === s._h) stick = s.scrollHeight - s.scrollTop - s.clientHeight < 40; }, { passive: true });
 const fit = new ResizeObserver(() => { const s = $('story'); if (stick && s._h) s.scrollTop = 1e9; s._h = s.clientHeight; }); fit.observe($('story'));
-$('cmd').addEventListener('input', () => { if (armed && !$('cmd').value.startsWith(armed)) arm(''); });
+$('cmd').addEventListener('input', () => {
+  if (game?.z.state === 'key') { const v = $('cmd').value; return v ? press(v.charCodeAt(v.length - 1)) : 0; }
+  if (armed && !$('cmd').value.startsWith(armed)) arm(''); });
 $('cmd').addEventListener('focus', () => { if (matchMedia('(pointer:coarse)').matches) document.body.classList.add('typing'); requestAnimationFrame(() => $('story').scrollTop = 1e9); });
 $('cmd').addEventListener('blur', () => setTimeout(() => document.activeElement !== $('cmd') && document.body.classList.remove('typing'), 150));
 addEventListener('keydown', e => {
@@ -516,6 +548,7 @@ addEventListener('keydown', e => {
   const c = $('cmd'), mod = e.ctrlKey || e.metaKey, other = /INPUT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement !== c;
   if (mod && e.key === 's') { e.preventDefault(); return act.qsave(); }
   if (other) return;
+  if (game.z.state === 'key' && !mod && !e.altKey && !(document.activeElement?.tagName === 'BUTTON' && /^(Enter| )$/.test(e.key))) { const k = ZS.KEYS[e.key] || (e.key.length === 1 ? e.key.charCodeAt(0) : 0); if (k) { e.preventDefault(); return press(k); } }
   if (mod && e.key === 'z' && !c.value) { e.preventDefault(); return act.undo(); }
   if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { if (document.activeElement !== c) return; e.preventDefault(); hist = Math.max(0, Math.min(history.length, hist + (e.key === 'ArrowUp' ? -1 : 1))); c.value = history[hist] || ''; return; }
   const n = /^Numpad([1-9])$/.exec(e.code);
@@ -552,7 +585,7 @@ function drawShelf() {
   }).join('') + store.keys('tape-').map(k => {
     const id = esc(k.slice(5)), m = store.get(k), [at, go] = place(k.slice(5));
     return `<div class="tape"><button data-tape="${id}" aria-label="Play ${esc(m.title)}">${cassette(id, m)}</button><div><h2>${esc(m.title)}</h2>${m.mine ? 'Made here' : 'Your own copy'}</div><div class="row"><span>${at}</span><button class="btn" data-edit="${id}">Edit</button><button class="btn go" data-tape="${id}">${go}</button></div></div>`;
-  }).join('') + `<div class="tape"><button data-do="pick" aria-label="Load a game file">${cassette(0, {})}</button><div><h2>Blank tape</h2>Play another Infocom game you own</div><div class="row"><span>.z3, .dat, .zblorb or .zip</span><button class="btn go" data-do="pick">Load file</button></div></div>`;
+  }).join('') + `<div class="tape"><button data-do="pick" aria-label="Load a game file">${cassette(0, {})}</button><div><h2>Blank tape</h2>Play another Infocom or Inform game you have</div><div class="row"><span>.z3 to .z8, .dat, .zblorb or .zip</span><button class="btn go" data-do="pick">Load file</button></div></div>`;
   Author.shelf();
 }
 // Put a finished story from the editor on the shelf like any other tape

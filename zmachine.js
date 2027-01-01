@@ -255,7 +255,7 @@ class ZMachine {
   restore(s) {
     this.mem.set(s.mem); this.pc = s.pc;
     this.frames = s.frames.map(f => ({ ...f, locals: f.locals.slice(), stack: f.stack.slice() }));
-    this.out = ''; this.streams3 = []; this.window = 0;
+    this.out = ''; this.streams3 = []; this.window = 0; if (this.afterRestore) this.afterRestore();
     return this.run(); // re-executes the input instruction
   }
   pack(s) {
@@ -267,12 +267,13 @@ class ZMachine {
       z = 0;
       if (d === 0) z = 1; else if (d > 0) o.push(d);
     }
-    return { pc: s.pc, m: btoa(String.fromCharCode(...o)), f: s.frames.map(f => [f.ret, f.store, f.locals, f.stack]) };
+    let bin = ''; for (let i = 0; i < o.length; i += 8192) bin += String.fromCharCode(...o.slice(i, i + 8192));
+    return { pc: s.pc, m: btoa(bin), f: s.frames.map(f => f.argc === undefined ? [f.ret, f.store, f.locals, f.stack] : [f.ret, f.store, f.locals, f.stack, f.argc]) };
   }
   unpack(p) {
     const mem = this.orig.slice(0, this.statics), d = atob(p.m);
     for (let i = 0, at = 0; i < d.length; i++) { const c = d.charCodeAt(i); if (c) { mem[at++] ^= c; } else at += d.charCodeAt(++i); }
-    return { pc: p.pc, mem, frames: p.f.map(([ret, store, locals, stack]) => ({ ret, store, locals, stack })) };
+    return { pc: p.pc, mem, frames: p.f.map(([ret, store, locals, stack, argc]) => ({ ret, store, locals, stack, ...(argc === undefined ? {} : { argc }) })) };
   }
 }
 if (typeof module !== 'undefined') module.exports = ZMachine;

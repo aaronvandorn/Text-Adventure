@@ -114,9 +114,10 @@ function study(z) {
 class Game {
   constructor(id, story, atlas, Z, opts = {}) {
     this.id = id; this.info = GAMES[id] || opts.info || { title: 'Untitled' }; this.atlas = atlas;
-    this.z = new Z(story, { ...opts, onInsert: (o, d) => this.moved(o, d), onPlace: o => this.placed(o) });
-    this.own = !GAMES[id]; this.study = this.own ? study(this.z) : null;
-    this.player = this.info.player || 0; this.clock = !!(story[1] & 2); // some games show the time instead of a score
+    this.big = story[0] > 3; // later formats: their own status line, and no map yet
+    this.z = new (this.big ? ZMachine5 : Z)(story, { ...opts, onInsert: (o, d) => this.moved(o, d), onPlace: o => this.placed(o) });
+    this.own = !GAMES[id]; this.study = !this.own ? null : this.big ? { dirs: {}, rooms: -1, infocom: false, count: 0 } : study(this.z);
+    this.player = this.info.player || 0; this.clock = !this.big && !!(story[1] & 2); // some games show the time instead of a score
     this.here = 0; this.ended = ''; this.undos = []; this.typed = []; this.line = ''; this.hops = 0;
   }
   start() {
@@ -130,13 +131,19 @@ class Game {
     let o = this.z.parent(this.player); for (let i = 0; o && !this.isRoom(o) && i < 9; i++) o = this.z.parent(o); return o || this.z.global(0);
   }
   get dir() { return this.own ? this.typed[this.hops] || this.typed[0] || 0 : this.z.global(this.info.walk); }
-  get score() { return ((this.z.global(1) + 32768) & 65535) - 32768; }
-  get moves() { return this.z.global(2); }
+  get score() { return this.big ? 0 : ((this.z.global(1) + 32768) & 65535) - 32768; }
+  get moves() { return this.big ? this.undos.length : this.z.global(2); }
+  get bar() { // a later game's own status line, cut at its wide gaps
+    const row = this.z.view.find(r => r.trim()) || '', out = [];
+    for (const s of row.trim().split(/\s{2,}/)) if (out.length && /:$/.test(out[out.length - 1])) out[out.length - 1] += ' ' + s; else out.push(s);
+    return out;
+  }
   get status() { // what the original status line showed
+    if (this.big) return [this.bar.slice(1).join('  '), ''];
     if (!this.clock) return [this.score + (this.info.max ? '/' + this.info.max : ' pts'), this.moves + (this.moves === 1 ? ' move' : ' moves')];
     const h = this.z.global(1), m = this.z.global(2); return [(h % 12 || 12) + ':' + String(m).padStart(2, '0') + (h % 24 < 12 ? ' AM' : ' PM'), ''];
   }
-  get room() { return this.z.name(this.own ? this.z.global(0) : this.here); }
+  get room() { return this.big ? this.bar[0] || this.info.title || '' : this.z.name(this.own ? this.z.global(0) : this.here); }
   exit(room, dir) { // what the game data says about an exit: kind and destination
     const n = this.own ? this.study.dirs[dir] : dir, p = n && this.z.prop(room, n); if (!p) return null;
     return { kind: ['', 'open', 'never', 'rule', 'flag', 'door'][p.len] || 'never', to: p.len === 1 || p.len > 3 ? this.z.b(p.at) : 0 };
@@ -202,6 +209,13 @@ class Game {
     const single = !/[.,]|\bthen\b/.test(line), d = this.dir;
     if (single && a && this.here === a && !this.hops && DIRS[d] && !this.atlas.exits[a + ':' + d]) this.atlas.blocked[a + ':' + d] = 1;
     this.sync(); this.line = '';
+    if (st === 'quit') this.ended = 'quit';
+    return this.z.takeOutput();
+  }
+  key(code) { // some later games wait for a single key instead of a line
+    const before = this.z.snapshot(); let st;
+    try { st = this.z.key(code); } catch { this.z.restore(before); return null; }
+    if (st === 'restart') { const out = this.z.takeOutput(); return out + this.start(); }
     if (st === 'quit') this.ended = 'quit';
     return this.z.takeOutput();
   }
