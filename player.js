@@ -188,11 +188,14 @@ function playDraft(bytes, title) {
 function begin() {
   ahead = null;
   game.authored = String.fromCharCode(...game.z.orig.subarray(56, 64)) === 'TAPEDECK';
-  document.body.classList.toggle('nomap', game.big);
   document.body.classList.toggle('choicey', game.authored && !game.study?.infocom);
   view.sel = 0; history = turns.map(t => t.cmd).filter(Boolean); hist = history.length;
   $('shelf').hidden = true; $('gname').textContent = game.info.title;
   drawLog(); refresh(true); arm('');
+  if (game.big && !game.mapped) { const g = game; setTimeout(() => { // walk a hidden copy to learn this game's rooms; if that fails, the map starts once the player has moved about
+    if (g !== game || g.mapped || g.undos.length > 3) return; const how = scoutAhead(g.z.orig); if (!how || g !== game || g.mapped) return;
+    g.adopt(how); g.sync(); refresh(true); if (played || store.docs[K('auto')]) autosave();
+  }, 80); }
 }
 // As many rewind steps as fit beside the save, up to 60, so rewinding still works after the page is closed
 function keepUndos() {
@@ -275,6 +278,7 @@ function travel(to) {
   for (const [d, room] of path) {
     const out = step(game.say(d));
     if (out === null || game.here !== room) { if (room !== path[path.length - 1][1] || game.here !== to) toast('Stopped: the way is blocked.'); return; }
+    if (game.here !== to && (game.z.state === 'key' || game.ended)) return toast('Stopped: the game is waiting for you.');
     if (game.here !== to && /pitch black|you have died|nasty-looking|thief|suspicious-looking|robber|wizard/i.test(out)) return toast('Stopped: something is happening here.');
   }
   toast('Arrived: ' + game.atlas.title(to));
@@ -324,7 +328,7 @@ function arm(verb) {
 }
 function refresh(follow) {
   $('room').textContent = game.room; [$('score').textContent, $('moves').textContent] = game.status;
-  const waiting = game.z.state === 'key'; document.body.classList.toggle('keys', waiting); $('cmd').placeholder = waiting ? 'Press any key' : 'What now?';
+  const waiting = game.z.state === 'key'; document.body.classList.toggle('keys', waiting); document.body.classList.toggle('nomap', game.big && !game.mapped); $('cmd').placeholder = waiting ? 'Press any key' : 'What now?';
   let top = game.big ? game.z.view.slice() : [game.z.split ? game.z.upper : ''];
   if (game.big) { while (top.length && !top[0].trim()) top.shift(); const n = top.filter(r => r.trim()).length; if (n < 2 || (!waiting && n < 4)) top.shift(); while (top.length && !top[0].trim()) top.shift(); const pad = Math.min(...top.filter(r => r.trim()).map(r => r.search(/\S/))); top = top.map(r => r.slice(pad)); if (n < 4 && !waiting) top = top.map(r => r.replace(/ {4,}/g, '    ')); }
   const wide = Math.max(1, ...top.map(r => r.length)); $('upper').textContent = top.join('\n').trimEnd(); $('upper').hidden = !$('upper').textContent.trim();
@@ -450,7 +454,7 @@ function menu() {
   <form class="row" id="slotform"><input id="slotname" aria-label="Name for this save" maxlength="50" value="${esc(game.atlas.title(game.here) || game.room)}"><button class="btn go">Save here</button></form>
   ${ks.map(k => { const s = store.get(k); return `<div class="slot"><div>${esc(s.name)}<small>${esc(s.room)}, ${esc(progress(s))}, ${esc(when(store.time(k)))}</small></div><button class="btn" data-load="${esc(k)}">Load</button><button class="btn" data-del="${esc(k)}" aria-label="Delete ${esc(s.name)}">✕</button></div>`; }).join('') || '<p>No saves yet. The game also keeps your place by itself after every move.</p>'}
   <h3>Display</h3><div class="row"><button class="btn" data-do="scheme"></button><button class="btn" data-do="smaller">Smaller text</button><button class="btn" data-do="larger">Larger text</button><button class="btn" data-do="face">${prefs.face === 'mono' ? 'Book type' : 'Terminal type'}</button></div>
-  ${game.big ? '' : '<h3>Map</h3>'}<div class="row"${game.big ? ' hidden' : ''}><button class="btn" data-do="hints">${prefs.hints ? 'Hide' : 'Show'} untried exits</button></div>
+  ${game.big && !game.mapped ? '' : '<h3>Map</h3>'}<div class="row"${game.big && !game.mapped ? ' hidden' : ''}><button class="btn" data-do="hints">${prefs.hints ? 'Hide' : 'Show'} untried exits</button></div>
   <h3>Game</h3><div class="row"><button class="btn" data-do="rewind">Rewind…</button><button class="btn" data-do="restart">Restart</button><button class="btn" data-do="copy">Copy transcript</button><button class="btn" data-do="shelf">Change tape</button><button class="btn" data-do="about">About</button></div>
   <h3>Keyboard</h3><p>Up and down recall commands. Ctrl+S saves. Type “rewind 5” to go back five moves. With an empty line, Ctrl+Z undoes and the number pad walks. “x” means examine.</p>`);
   applyPrefs();
@@ -478,7 +482,7 @@ const act = {
   qload() { loadSave(K('q0')); },
   restart() { dialog(`<h2>Restart ${esc(game.info.title)}?</h2><p>Your current place is kept as a save, in case you want it back.</p><div class="row"><button class="btn go" data-do="again1">Keep my map</button><button class="btn" data-do="again0">Blank map</button><button class="btn" data-do="close">Cancel</button></div>`); },
   again1() { restart(true); }, again0() { restart(false); },
-  openmap() { if (game?.big) return toast('Maps don’t work with this kind of game yet.'); document.body.classList.add('mapopen'); $('cmd').blur(); view.sel = 0; center(); drawMaps(); }, closemap() { document.body.classList.remove('mapopen'); },
+  openmap() { if (game?.big && !game.mapped) return toast('The map starts once you’ve moved around a little.'); document.body.classList.add('mapopen'); $('cmd').blur(); view.sel = 0; center(); drawMaps(); }, closemap() { document.body.classList.remove('mapopen'); },
   lvup() { view.z++; view.sel = 0; drawMaps(); }, lvdown() { view.z--; view.sel = 0; drawMaps(); },
   arrange() { view.arrange = !view.arrange; $('arrange').setAttribute('aria-pressed', view.arrange); $('arrange').classList.toggle('go', view.arrange); toast(view.arrange ? 'Drag rooms to move them' : 'Rooms locked'); },
   zin() { zoom(1.3); place(); }, zout() { zoom(1 / 1.3); place(); }, center() { view.sel = 0; center(); drawMaps(); },

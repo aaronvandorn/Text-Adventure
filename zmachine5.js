@@ -19,7 +19,7 @@ class ZMachine5 extends ZMachine {
     m[0x1e] = 1; m[0x1f] = 70; // claims to be a plain text terminal, so games avoid IBM graphics
     m[0x20] = this.rows; m[0x21] = this.cols;
     if (v >= 5) { m[0x22] = 0; m[0x23] = this.cols; m[0x24] = 0; m[0x25] = this.rows; m[0x26] = 1; m[0x27] = 1; m[0x2c] = 2; m[0x2d] = 9; }
-    m[0x32] = 1; m[0x33] = 0;
+    m[0x32] = 1; m[0x33] = 1;
     this.scr = { split: 0, grid: [], x: 1, y: 1, style: 0, font: 1, seen: true }; this.screen = true; this.limit = 1e8;
     this.ext = v >= 5 ? this.w(0x36) : 0;
   }
@@ -79,7 +79,7 @@ class ZMachine5 extends ZMachine {
     this.sw(this.obj(n) + 6, 0); this.sw(this.obj(n) + 8, 0);
   }
   insert(n, d) {
-    if (!n) return; this.remove(n);
+    if (!n) return; this.from = this.parent(n); this.remove(n);
     this.sw(this.obj(n) + 8, this.child(d)); this.sw(this.obj(n) + 6, d); this.sw(this.obj(d) + 10, n);
     if (this.onInsert) this.onInsert(n, d);
   }

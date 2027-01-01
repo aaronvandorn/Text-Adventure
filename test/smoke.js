@@ -36,3 +36,13 @@ for (const id in runs) {
   assert.equal(z.send('Café'), 'quit'); assert.equal(z.b(601), 4); assert.equal(z.zscii(z.b(605)), 'é'); assert.equal(z.restore(s), 'read'); assert.equal(z.b(601), 0);
   z.print('a'); z.style(2); assert.equal(ZS.strip(z.takeOutput()), 'a'); console.log('Later formats: ok');
 }
+// The map scout, on a toy world: player 3 walks between rooms 1 and 2 through an exit property.
+{
+  const { Scout } = require('../scout.js'); let at = 1, sign = 'Hall';
+  const props = { 1: { n: 7, len: 2, at: 9001 }, 2: null, 3: null }, z = {
+    obj: n => 100 + n * 14, w: a => a === 9001 ? 2 : a >= 126 && a < 160 ? 170 : 0, b: a => a === 9000 ? 1 : 0, lookup: () => null, name: () => '', view: [sign],
+    parent: n => n === 3 ? at : 0, global: i => i === 5 ? 3 : 0, prop: () => null, props: n => n === 1 ? 9000 : 0, propHead: () => props[1] };
+  const s = new Scout(z); assert.equal(s.guess(), false);
+  const walk = (from, to, name, d) => { s.begin(); s.moved(3, from, to); at = to; z.view = [name]; return s.end(d); };
+  walk(1, 2, 'Kitchen', 31); assert.equal(walk(2, 1, 'Hall', 28), true); assert.equal(s.known.player, 3); assert.equal(s.known.dirs[31], 7); console.log('Map scout: ok');
+}

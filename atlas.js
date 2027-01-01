@@ -19,9 +19,10 @@ class Atlas {
     this.exits = d.exits || {};   // "from:dir": to
     this.blocked = d.blocked || {}; // "from:dir": 1, tried and refused
     this.drift = d.drift || {};   // "from:to": 1, carried there by a boat, a basket, a current...
+    this.how = d.how || null;     // what was learned about a later game's insides
     this.left = d.left || {};     // object: [name, room], things the player has put down
   }
-  toJSON() { return { rooms: this.rooms, exits: this.exits, blocked: this.blocked, drift: this.drift, left: this.left }; }
+  toJSON() { return { rooms: this.rooms, exits: this.exits, blocked: this.blocked, drift: this.drift, left: this.left, how: this.how || undefined }; }
   get size() { return Object.keys(this.rooms).length; }
   at(x, y, z, not) { for (const k in this.rooms) { const r = this.rooms[k]; if (r.x === x && r.y === y && r.z === z && +k !== not) return +k; } return 0; }
   free(x, y, z) { // nearest empty cell
@@ -61,6 +62,7 @@ class Atlas {
     if (from && dir) { this.exits[from + ':' + dir] = id; delete this.blocked[from + ':' + dir]; }
     else if (from && drift && from !== id) this.drift[from + ':' + id] = 1;
   }
+  rename(id, n) { const r = this.rooms[id]; if (!r || !n || r.n === n) return; r.n = n; r.i = 1 + Math.max(0, ...Object.keys(this.rooms).filter(k => +k !== id && this.rooms[k].n === n).map(k => this.rooms[k].i || 0)); }
   exitsOf(id) { const o = []; for (let d = 31; d >= 14; d--) { const to = this.exits[id + ':' + d]; if (to) o.push([d, to]); } return o; }
   // Look-alike rooms get a number in the order they were found.
   title(id) {
@@ -114,19 +116,26 @@ function study(z) {
 class Game {
   constructor(id, story, atlas, Z, opts = {}) {
     this.id = id; this.info = GAMES[id] || opts.info || { title: 'Untitled' }; this.atlas = atlas;
-    this.big = story[0] > 3; // later formats: their own status line, and no map yet
+    this.big = story[0] > 3; // later formats: their own status line, and a map that has to be learned
     this.z = new (this.big ? ZMachine5 : Z)(story, { ...opts, onInsert: (o, d) => this.moved(o, d), onPlace: o => this.placed(o) });
     this.own = !GAMES[id]; this.study = !this.own ? null : this.big ? { dirs: {}, rooms: -1, infocom: false, count: 0 } : study(this.z);
     this.player = this.info.player || 0; this.clock = !this.big && !!(story[1] & 2); // some games show the time instead of a score
     this.here = 0; this.ended = ''; this.undos = []; this.typed = []; this.line = ''; this.hops = 0;
   }
+  adopt(how) { // the scout has worked out who the player is and what counts as a room
+    this.player = how.player; this.roomsObj = how.rooms; this.study = { dirs: how.dirs, rooms: how.rooms, infocom: how.infocom, count: this.scout.count };
+    Object.assign(this.scout, how); this.atlas.how = how; this.mapped = true;
+  }
   start() {
+    this.mapped = false;
     this.here = 0; this.ended = ''; this.last = null; this.z.restart(); this.z.run();
-    this.roomsObj = this.own ? this.study.rooms : this.z.parent(this.z.global(0));
+    if (this.big) { this.scout = new Scout(this.z); if (this.atlas.how) this.adopt(this.atlas.how); else if (this.scout.guess()) this.adopt(this.scout.known); }
+    else this.roomsObj = this.own ? this.study.rooms : this.z.parent(this.z.global(0));
     this.sync(); return this.z.takeOutput();
   }
-  isRoom(o) { return o > 0 && o < 256 && this.z.parent(o) === this.roomsObj && (!this.own || (o <= this.study.count && !!this.z.name(o))); }
+  isRoom(o) { return this.big ? !!this.mapped && o > 0 && o <= this.scout.count && o !== this.player && this.z.parent(o) === this.roomsObj : o > 0 && o < 256 && this.z.parent(o) === this.roomsObj && (!this.own || (o <= this.study.count && !!this.z.name(o))); }
   where() {
+    if (this.big) { let o = this.mapped ? this.z.parent(this.player) : 0; for (let i = 0; o && !this.isRoom(o) && i < 9; i++) o = this.z.parent(o); return o; }
     if (this.own) { const h = this.z.global(0); return this.isRoom(h) ? h : 0; }
     let o = this.z.parent(this.player); for (let i = 0; o && !this.isRoom(o) && i < 9; i++) o = this.z.parent(o); return o || this.z.global(0);
   }
@@ -136,6 +145,7 @@ class Game {
   get bar() { // a later game's own status line, cut at its wide gaps
     const row = this.z.view.find(r => r.trim()) || '', out = [];
     for (const s of row.trim().split(/\s{2,}/)) if (out.length && /:$/.test(out[out.length - 1])) out[out.length - 1] += ' ' + s; else out.push(s);
+    const at = out.findIndex(s => /[a-z]{3}/i.test(s) && !/^(\d+[:.\/]\d+|\d+$|score|moves|time|turn|exits|day|date)/i.test(s)); if (at > 0) out.unshift(...out.splice(at, 1)); // the place comes first, not the clock
     return out;
   }
   get status() { // what the original status line showed
@@ -144,11 +154,25 @@ class Game {
     const h = this.z.global(1), m = this.z.global(2); return [(h % 12 || 12) + ':' + String(m).padStart(2, '0') + (h % 24 < 12 ? ' AM' : ' PM'), ''];
   }
   get room() { return this.big ? this.bar[0] || this.info.title || '' : this.z.name(this.own ? this.z.global(0) : this.here); }
+  label(o) { // a room's name: its own if it has one, else what the status line calls it
+    const n = this.z.name(o).trim(); if (n && !/^[(?<]/.test(n)) return n;
+    return o === this.here && this.bar[0] ? this.bar[0].replace(/\s*(\(|, )(on|in|at|under|behind|sitting|standing|lying)\b.*$/i, '').slice(0, 60) || 'Unknown room' : 'Unknown room';
+  }
   exit(room, dir) { // what the game data says about an exit: kind and destination
+    if (this.big) {
+      const k = this.study.dirs[dir], p = k && this.z.prop(room, k); if (!p || p.len < 2) return null; const v = this.z.w(p.at);
+      if (this.study.infocom) return { kind: { 2: 'open', 3: 'never', 4: 'rule', 5: 'flag', 6: 'door' }[p.len] || 'never', to: [2, 5, 6].includes(p.len) ? v : 0 };
+      return !v || p.len > 2 ? null : this.isRoom(v) ? { kind: 'open', to: v } : { kind: 'rule', to: 0 };
+    }
     const n = this.own ? this.study.dirs[dir] : dir, p = n && this.z.prop(room, n); if (!p) return null;
     return { kind: ['', 'open', 'never', 'rule', 'flag', 'door'][p.len] || 'never', to: p.len === 1 || p.len > 3 ? this.z.b(p.at) : 0 };
   }
   moved(obj, dest) {
+    if (this.big) {
+      if (!this.scout) return; this.scout.moved(obj, this.z.from, dest);
+      if (!this.here || (obj !== this.player && obj !== this.z.parent(this.player)) || !this.isRoom(dest) || dest === this.here || this.isRoom(obj)) return;
+      this.link(dest); this.here = dest; this.hops++; return;
+    }
     if (this.own) { // an unknown game's traveler is whatever moves together with the current location
       if (!this.isRoom(dest)) return;
       this.last = { obj, dest };
@@ -172,20 +196,23 @@ class Game {
     this.link(dest); this.here = dest; this.hops++;
   }
   link(dest) { // which way was that, in a game whose source we have not read
-    const a = this.here, t = this.dir, te = DIRS[t] && this.exit(a, t); let d = 0;
+    const a = this.here, t = this.dir; if (this.big && t) this.scout.exit(a, dest, t);
+    const te = DIRS[t] && this.exit(a, t); let d = 0;
     if (te && (te.to === dest || te.kind === 'rule')) d = t;
     else for (let k = 31; k >= 14 && !d; k--) { const e = this.exit(a, k); if (e && e.to === dest) d = k; }
     if (!d && t && !this.study.infocom) d = t;
     const walked = t || /\b(go|walk|run|enter|exit|leave|climb|board|ride|jump|follow|cross|swim|stand|out|in)\b/.test(this.line || '');
-    this.atlas.visit(dest, this.z.name(dest), a, d, !d && walked);
+    this.atlas.visit(dest, this.big ? this.label(dest) : this.z.name(dest), a, d, !d && walked);
   }
   sync() {
     const h = this.where();
     if (h && h !== this.here) {
       if (this.own && this.here && this.line) this.link(h);
-      else if (!this.atlas.rooms[h]) this.atlas.visit(h, this.z.name(h), this.here, 0, false);
+      else if (!this.atlas.rooms[h]) this.atlas.visit(h, this.big ? this.label(h) : this.z.name(h), this.here, 0, false);
       this.here = h;
     }
+    if (this.big && !h) this.here = 0;
+    if (this.big && h && /^(Unknown room|Darkness|In the dark)$/i.test(this.atlas.rooms[h]?.n)) this.atlas.rename(h, this.label(h));
     this.track();
   }
   say(d) { // some vocabularies know only NE, not NORTHEAST
@@ -202,10 +229,15 @@ class Game {
     this.undos.push({ s: this.z.snapshot(), line }); if (this.undos.length > 250) this.undos.shift();
     const a = this.here; this.hops = 0; this.last = null; this.line = line;
     this.typed = line.split(/[.,]|\bthen\b/).map(c => DIR_WORDS[c.trim().replace(/^(go|walk|run) (to )?(the )?/, '')]).filter(Boolean);
-    let st;
+    let st; if (this.big) this.scout.begin();
     try { st = this.z.send(line); }
     catch (e) { this.undo(); this.ended = this.z.state === 'quit' ? 'quit' : ''; return null; } // original game bug: take the turn back
     if (st === 'restart') { const out = this.z.takeOutput(); return out + this.start(); }
+    if (this.big && this.scout.end(this.typed.length === 1 ? this.typed[0] : 0)) { // just learned: put the steps taken so far on the map
+      const back = this.scout.boxes[this.scout.player] || [], first = !this.mapped; this.adopt(this.scout.known);
+      if (first) for (const [x, y, t] of back) { if (!this.isRoom(x) || !this.isRoom(y)) continue; if (!this.atlas.rooms[x]) this.atlas.visit(x, this.label(x)); this.here = y; this.atlas.visit(y, this.label(y), x, t); }
+      this.hops = 1;
+    }
     const single = !/[.,]|\bthen\b/.test(line), d = this.dir;
     if (single && a && this.here === a && !this.hops && DIRS[d] && !this.atlas.exits[a + ':' + d]) this.atlas.blocked[a + ':' + d] = 1;
     this.sync(); this.line = '';
@@ -239,4 +271,4 @@ class Game {
   undo() { const u = this.undos.pop(); if (!u) return null; this.load(u.s); return u.line; }
   save() { return this.z.pack(this.z.snapshot()); }
 }
-if (typeof module !== 'undefined') module.exports = { Atlas, Game, GAMES, DIRS, OPPOSITE, study };
+if (typeof module !== 'undefined') module.exports = { Atlas, Game, GAMES, DIRS, DIR_WORDS, OPPOSITE, study };
