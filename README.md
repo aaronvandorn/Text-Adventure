@@ -8,6 +8,7 @@ A browser player for Zork I, II and III, running the unmodified compiled games f
 - **Automatic map** that draws only the rooms you have visited, on several levels, with room names, notes, dropped items and one-tap travel
 - **Phone controls**: compass pad, verb buttons and tap-a-word commands
 - **Blank tape**: load your own copy of another version 3 (`.z3`) game. The map works out its rooms, directions and player by itself
+- **Make your own**: an editor for typed-command games, choice-based stories, or both in one, with no code
 - Light and dark themes
 
 ## Files
@@ -19,7 +20,23 @@ A browser player for Zork I, II and III, running the unmodified compiled games f
 | `atlas.js` | What the map knows, and how it learns from the running game |
 | `zmachine.js` | Version 3 Z-machine interpreter |
 | `story1.js` to `story3.js` | The Zork I, II and III story files, base64 encoded |
+| `author.js` | The editor: map, things, rules, scenes, checks, robot playtest |
+| `library.js` | The parser, standard actions and choice scenes built into every exported game, and the step that turns a project into a story |
+| `zcompile.js` | Compiler that writes version 3 story files |
+| `example.js` | The Lamplighter's Round, a small example game |
 | `test/smoke.js` | Quick check: `node test/smoke.js` |
+
+## Making a game
+
+Under "Make your own" on the shelf, start an adventure or a choice story, or open the example.
+
+- **Map**: add rooms, and drag a selected room's dots to connect it to another room or to make a new one
+- **Things**: items, scenery, containers, surfaces, doors with keys, and people
+- **Rules**: when the player does something, if certain conditions hold, then these results follow. A *fact* such as "bridge lowered" is something a rule can make true and others can check
+- **Scenes**: text with a list of choices. Link scenes for a whole story, or attach one to a person as a conversation
+- **Story**: title, problem check, robot playtest, and export
+
+Exported `.z3` files play in this deck, Frotz and other Z-machine players. Limits come from the format: 255 rooms and things (two are reserved) and 128 KB. The parser and standard actions are new code, not taken from Zork.
 
 ## Saves
 

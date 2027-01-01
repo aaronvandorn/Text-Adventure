@@ -110,6 +110,7 @@ function guessTitle(bytes, file) {
 let pending = null;
 async function picked(file) {
   if (!file) return;
+  if (/\.json$/i.test(file.name) || file.type === 'application/json') { try { return Author.open(Author.clean(JSON.parse(await file.text()))); } catch { return toast('That is not a project file from this page'); } }
   let t; try { if (file.size > 4e6) throw Error('That file is too big to be one of these games.'); t = readTape(await file.arrayBuffer()); } catch (e) { return dialog(`<h2>That tape won’t play</h2><p>${esc(e.message)}</p><div class="row"><button class="btn go" data-do="pick">Pick another file</button><button class="btn" data-do="close">Close</button></div>`); }
   const old = store.get('tape-' + t.id); if (old) { await tapes.put(t.id, t.bytes); return open(t.id); }
   pending = { ...t, title: guessTitle(t.bytes, file.name) };
@@ -142,6 +143,7 @@ function story(id) {
 async function open(id, fresh) {
   let data; try { data = await story(id); } catch { drawShelf(); $('shelf').hidden = false; return toast(GAMES[id] ? 'That tape did not load. Check your connection and try again.' : 'The game file is not on this device. Load it again to carry on.'); }
   const info = GAMES[id] || store.get('tape-' + id) || { title: 'Untitled' };
+  document.body.classList.remove('draft');
   game = new Game(id, data, new Atlas(store.get('g' + id + '-atlas')), ZMachine, { info });
   const auto = !fresh && store.get(K('auto')); let first;
   try { first = game.start(); } catch { game = null; drawShelf(); $('shelf').hidden = false; return toast('That file would not start. It may be damaged.'); }
@@ -150,11 +152,23 @@ async function open(id, fresh) {
     try { game.load(game.z.unpack(auto.st)); turns = auto.turns; game.undos = (auto.undos || []).map(u => ({ s: game.z.unpack(u.s), line: u.line })); }
     catch { game.start(); turns = [{ out: first }]; }
   } else turns = [{ out: first }];
+  begin();
+}
+// A story from the editor, always played fresh so it matches the latest edits
+function playDraft(bytes, title) {
+  for (const k of store.keys('gdraft-')) store.del(k);
+  game = new Game('draft', bytes, new Atlas(), ZMachine, { info: { title } }); game.draft = true;
+  turns = [{ out: game.start() }]; played = false; begin(); document.body.classList.add('draft'); $('gname').textContent = 'Edit';
+}
+function begin() {
+  game.authored = String.fromCharCode(...game.z.orig.subarray(56, 64)) === 'TAPEDECK';
+  document.body.classList.toggle('choicey', game.authored && !game.study?.infocom);
   view.sel = 0; history = turns.map(t => t.cmd).filter(Boolean); hist = history.length;
   $('shelf').hidden = true; $('gname').textContent = game.info.title;
   drawLog(); refresh(true); arm('');
 }
 function autosave() {
+  if (game.draft) return;
   store.put(K('auto'), { ...stamp('Where you left off'), turns: turns.slice(-60), undos: game.undos.slice(-12).map(u => ({ s: game.z.pack(u.s), line: u.line })) });
   store.put(K('atlas'), game.atlas);
 }
@@ -164,17 +178,19 @@ function stamp(name) { return { name, room: game.atlas.title(game.here) || game.
 /* ---------- story text ---------- */
 function prose(out) {
   const body = out.replace(/\s*>\s*$/, '').replace(/^\n+/, ''), names = new Set(Object.values(game.atlas.rooms).map(r => r.n));
-  return body.split('\n').map(line => names.has(line.trim()) ? '<b>' + esc(line) + '</b>' :
-    line.split(/([A-Za-z][A-Za-z'-]*)/).map((w, i) => { const e = i % 2 && game.z.lookup(w); return e && e.flags & 128 && !/^(it|me|you|your|him|her|i|my|number)$/i.test(w) ? '<span class="w">' + esc(w) + '</span>' : esc(w); }).join('')).join('\n');
+  return body.split('\n').map(line => { const c = game.authored && /^(\d+)\. (.+)$/.exec(line); return c ? `<button class="choice" data-say="${c[1]}">${esc(c[2])}</button>` : (names.has(line.trim()) ? '<b>' + esc(line) + '</b>' :
+    line.split(/([A-Za-z][A-Za-z'-]*)/).map((w, i) => { const e = i % 2 && game.z.lookup(w); return e && e.flags & 128 && !/^(it|me|you|your|him|her|i|my|number)$/i.test(w) ? '<span class="w">' + esc(w) + '</span>' : esc(w); }).join('')); }).join('\n').replace(/<\/button>\n/g, '</button>');
 }
+const choiceText = n => [...$('log').querySelectorAll('.turn:last-child .choice')].find(b => b.dataset.say === n)?.textContent;
+const retire = () => $('log').querySelectorAll('.turn:not(:last-child) .choice').forEach(b => b.disabled = true);
 function turnHTML(t) {
   const died = /\*{4}\s+You have died/.test(t.out || '');
-  return '<div class="turn">' + (t.cmd ? '<div class="cmd">' + esc(t.cmd) + '</div>' : '') + (t.note ? '<div class="note">' + esc(t.note) + '</div>' : '') +
+  return '<div class="turn">' + (t.cmd ? '<div class="cmd">' + esc(t.label || t.cmd) + '</div>' : '') + (t.note ? '<div class="note">' + esc(t.note) + '</div>' : '') +
     (t.out ? '<div class="out">' + prose(t.out) + '</div>' : '') + (died ? '<p><button class="btn" data-do="undo">Undo that turn</button></p>' : '') + '</div>';
 }
-function drawLog() { $('log').innerHTML = turns.map(turnHTML).join(''); requestAnimationFrame(() => $('story').scrollTop = 1e9); }
+function drawLog() { $('log').innerHTML = turns.map(turnHTML).join(''); retire(); requestAnimationFrame(() => $('story').scrollTop = 1e9); }
 function addTurn(t) {
-  turns.push(t); $('log').insertAdjacentHTML('beforeend', turnHTML(t));
+  turns.push(t); $('log').insertAdjacentHTML('beforeend', turnHTML(t)); retire();
   while ($('log').children.length > 300) $('log').firstChild.remove();
   const el = $('log').lastChild, s = $('story');
   s.scrollTop = el.offsetHeight > s.clientHeight - 30 ? el.offsetTop - s.offsetTop - 8 : 1e9; // long passages start at the top
@@ -194,7 +210,8 @@ function play(raw) {
 function step(line) {
   const out = game.send(expand(line)); played = true;
   if (out === null) { toast('That command crashes the original game, so it was taken back.'); return null; }
-  addTurn({ cmd: line, out, ...(game.ended ? { note: 'The game has ended. Undo, load a save, or restart.' } : {}) });
+  const label = game.authored ? choiceText(line) : undefined;
+  addTurn({ cmd: line, label, out, ...(game.ended ? { note: 'The game has ended. Undo, load a save, or restart.' } : {}) });
   $('name').querySelectorAll('.reel').forEach(r => r.style.transform = 'rotate(' + turns.length * 120 + 'deg)');
   refresh(true); autosave(); return out;
 }
@@ -370,7 +387,7 @@ const act = {
   hints() { prefs.hints = !prefs.hints; applyPrefs(); refresh(); menu(); },
   close() { dlg.close(); }, menu,
   pick() { if (dlg.open) dlg.close(); $('file').value = ''; $('file').click(); },
-  shelf() { dlg.close?.(); drawShelf(); $('shelf').hidden = false; },
+  shelf() { dlg.close?.(); if (game?.draft && $('shelf').hidden) { game = null; return Author.show(); } drawShelf(); $('shelf').hidden = false; },
   undo() {
     const line = game.undo(); if (line === null) return toast('Nothing to undo.');
     turns.pop(); if (!turns.length) turns = [{ note: 'Earlier text is no longer kept.' }];
@@ -410,6 +427,7 @@ async function restart(keep) {
   await open(id, true); autosave();
 }
 addEventListener('click', e => {
+  if (e.target.closest('#author,[data-a]')) return; // the editor handles its own
   const b = e.target.closest('button,.w'); if (!b) return; const d = b.dataset;
   if (b.classList.contains('w')) { if (armed) return play(armed + ' ' + b.textContent.toLowerCase()); const c = $('cmd'); c.value = (c.value.trimEnd() + ' ' + b.textContent.toLowerCase()).trimStart() + ' '; return; }
   if (d.do) act[d.do]();
@@ -425,7 +443,7 @@ addEventListener('click', e => {
   else if (d.eject) { tapes.remove(d.eject).then(drawShelf); dlg.close(); toast('Tape removed'); }
 });
 addEventListener('submit', e => {
-  e.preventDefault();
+  e.preventDefault(); if (e.target.closest('#author')) return;
   if (e.target.id === 'tapeform' && pending) {
     const p = pending, title = $('tapename').value.trim() || p.title; pending = null; dlg.close();
     store.put('tape-' + p.id, { title }); tapes.put(p.id, p.bytes).then(ok => ok || toast('This browser can’t keep files, so the tape lasts until you close the page')); open(p.id);
@@ -442,7 +460,7 @@ $('cmd').addEventListener('input', () => { if (armed && !$('cmd').value.startsWi
 $('cmd').addEventListener('focus', () => { if (matchMedia('(pointer:coarse)').matches) document.body.classList.add('typing'); requestAnimationFrame(() => $('story').scrollTop = 1e9); });
 $('cmd').addEventListener('blur', () => setTimeout(() => document.activeElement !== $('cmd') && document.body.classList.remove('typing'), 150));
 addEventListener('keydown', e => {
-  if (!game || !$('shelf').hidden || dlg.open) return;
+  if (!game || !$('shelf').hidden || !$('author').hidden || dlg.open) return;
   const c = $('cmd'), mod = e.ctrlKey || e.metaKey, other = /INPUT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement !== c;
   if (mod && e.key === 's') { e.preventDefault(); return act.qsave(); }
   if (other) return;
@@ -481,8 +499,17 @@ function drawShelf() {
     return `<div class="tape"><button data-tape="${id}" aria-label="Play ${g.title}: ${g.sub}">${cassette(id)}</button><div><h2>${g.title}</h2>${g.sub}</div><div class="row"><span>${at}</span><button class="btn go" data-tape="${id}">${go}</button></div></div>`;
   }).join('') + store.keys('tape-').map(k => {
     const id = esc(k.slice(5)), m = store.get(k), [at, go] = place(k.slice(5));
-    return `<div class="tape"><button data-tape="${id}" aria-label="Play ${esc(m.title)}">${cassette(id, m)}</button><div><h2>${esc(m.title)}</h2>Your own copy</div><div class="row"><span>${at}</span><button class="btn" data-edit="${id}">Edit</button><button class="btn go" data-tape="${id}">${go}</button></div></div>`;
+    return `<div class="tape"><button data-tape="${id}" aria-label="Play ${esc(m.title)}">${cassette(id, m)}</button><div><h2>${esc(m.title)}</h2>${m.mine ? 'Made here' : 'Your own copy'}</div><div class="row"><span>${at}</span><button class="btn" data-edit="${id}">Edit</button><button class="btn go" data-tape="${id}">${go}</button></div></div>`;
   }).join('') + `<div class="tape"><button data-do="pick" aria-label="Load a game file">${cassette(0, {})}</button><div><h2>Blank tape</h2>Play another Infocom game you own</div><div class="row"><span>.z3, .dat or .zblorb file</span><button class="btn go" data-do="pick">Load file</button></div></div>`;
+  Author.shelf();
+}
+// Put a finished story from the editor on the shelf like any other tape
+async function addTape(bytes, title) { const t = readTape(bytes.slice().buffer); store.put('tape-' + t.id, { title, mine: 1 }); await tapes.put(t.id, t.bytes); drawShelf(); return t.id; }
+async function saveFile(name, data, type) {
+  const d = window.claude?.use ? await claude.use('downloads') : null;
+  if (d) { try { await d.save({ filename: name, data: new Blob([data], { type }) }); return true; } catch { return false; } }
+  if (window.claude?.use) return false;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); return true;
 }
 function editTape(id) {
   const m = store.get('tape-' + id); if (!m) return;
@@ -494,13 +521,18 @@ addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); picked(e.dataTransfer?.files[0]); });
 // A newer place arrived from another device: pick it up unless this one has already moved on.
 function arrived(keys) {
+  if (!$('author').hidden) return Author.arrived(keys);
   if (!$('shelf').hidden) return drawShelf();
   if (game && !played && keys.some(k => k === K('auto') || k === K('atlas'))) open(game.id).then(() => toast('Picked up from your other device')); else if (game) refresh();
 }
 
 
-applyPrefs(); drawShelf(); arm('');
+window.Deck = { $, esc, store, dialog, dlg, toast, playDraft, addTape, saveFile, drawShelf, open, GAMES };
+applyPrefs(); arm('');
+window.startDeck = () => {
+drawShelf();
 store.connected = store.connect();
 const last = LS.get('last'); if (last && store.get('g' + last + '-auto')) open(last);
 store.connected.then(() => tapes.sync());
+};
 }

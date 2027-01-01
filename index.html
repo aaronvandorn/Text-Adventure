@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Zork tape deck</title>
-<meta name="claude:search" content="Play the original Zork I, II and III text adventures in the browser from their open-source release. A Z-machine interpreter in a hardware-console look with light and dark themes, an automatic map that draws itself as you explore, quick save and quick load, undo, named saves, tap-a-word commands, a compass pad and auto-travel. A blank tape slot plays your own copies of other version 3 (.z3) Infocom-style games, kept privately. Interactive fiction player, like Frotz with an automapper.">
+<meta name="claude:search" content="Play Zork I, II and III in the browser from their open-source release, and make your own text adventures. Hardware-console look, light and dark, with a map that draws itself, quick save, undo, tap-a-word commands and auto-travel. A blank tape slot plays your own copies of other version 3 (.z3) Infocom-style games, kept privately. An editor makes new typed or choice-based games on a map and exports .z3 files. Interactive fiction player, like Frotz with an automapper.">
 <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800&family=Barlow+Condensed:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap">
 <style>
@@ -35,8 +35,8 @@ h1,h2,h3{font-family:var(--display);font-weight:800;line-height:1.05;margin:0}
 </style>
 <section id="shelf" aria-label="Choose a game"><div>
   <div class="top"><h1>Zork tape deck</h1><claude-share hidden><button class="btn">Share</button></claude-share><button class="btn" data-do="scheme"></button></div>
-  <p>The three original games, running from the source release. Pick a tape, or load one of your own.</p>
-  <div id="tapes"></div><input type="file" id="file" hidden aria-label="Game file">
+  <p>Play the three original games, load one of your own, or make a new one.</p>
+  <div id="tapes"></div><div id="bench"></div><input type="file" id="file" hidden aria-label="Game file">
 </div></section>
 
 <style>
@@ -50,6 +50,9 @@ h1,h2,h3{font-family:var(--display);font-weight:800;line-height:1.05;margin:0}
 #story{overflow:auto;background:var(--panel);padding:14px 16px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 #log{max-width:72ch;margin:0 auto;font:400 var(--size,15px)/1.6 var(--face,var(--mono));overflow-wrap:break-word}
 #log[data-face=book]{--face:Georgia,'Iowan Old Style',serif}
+#log .choice{display:block;width:100%;margin:6px 0 0;padding:10px 14px;min-height:44px;text-align:left;font:inherit;white-space:normal;background:var(--panel2);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:6px}
+#log .choice:hover:enabled{border-color:var(--accent)}#log .choice:disabled{opacity:.5;border-left-color:var(--line);cursor:default}
+.choicey #pad,.choicey #miniwrap,.choicey #chips{display:none}
 #upper{position:sticky;top:-14px;margin:-14px -16px 12px;padding:8px 16px;background:var(--well);border-bottom:1px solid var(--line);font:13px/1.2 var(--mono);overflow-x:auto;z-index:1}
 .turn{margin:0 0 1.1em}.cmd{color:var(--accent-hi);font-weight:700}.cmd::before{content:'› '}
 .out{white-space:pre-wrap}.out b{font-weight:700;color:var(--teal)}.note{color:var(--muted);font-family:var(--ui);font-size:16px}
@@ -89,6 +92,7 @@ body.typing:not(.wide) #pad,body.typing:not(.wide) #miniwrap{display:none}
  #miniwrap{display:none}#mapview{position:static;z-index:0;display:grid;grid-area:2/2/4/3;border-left:1px solid var(--line)}
  #pad{grid-template-columns:repeat(5,minmax(44px,92px))}[data-do=closemap]{display:none}#info{max-height:260px}
 }
+@media (min-width:820px){.choicey #mapview{display:none}.choicey #story,.choicey #dock{grid-column:1/-1}.choicey #form{max-width:72ch;width:100%;margin:0 auto}}
 @media (min-width:820px) and (max-height:760px){#pad{grid-auto-rows:34px}}
 #pad [data-say=look],#pad [data-say=wait],#pad [data-say=again],#pad [data-say=down]{font-size:15px;letter-spacing:-.02em}
 @media (max-width:480px){#bar{gap:6px;padding:6px 10px}#tools{gap:4px}#tools .btn{padding:6px 7px;font-size:15px;letter-spacing:0}#name{font-size:19px;gap:4px;padding:0;max-width:calc(100% - 232px)}#name svg{width:26px}#mapbar h2{display:none}#mapbar{flex-wrap:nowrap}#arrange{margin-left:auto}#level{min-width:66px}}
@@ -114,6 +118,32 @@ body.typing:not(.wide) #pad,body.typing:not(.wide) #miniwrap{display:none}
 </main>
 
 <style>
+#bench{margin-top:34px;padding-top:22px;border-top:1px solid var(--line)}#bench h2{font-size:32px}#bench .row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.proj{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.proj div{flex:1}.proj b{font:800 21px/1.1 var(--display);display:block}.proj span{color:var(--muted)}
+#author{position:fixed;inset:0;z-index:6;background:var(--bg);display:grid;grid-template-rows:auto auto minmax(0,1fr)}
+#ahead{display:flex;gap:6px;align-items:center;padding:8px 12px}#ahead h1{flex:1;font-size:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#ahead .btn{padding:6px 11px}
+#atabs{display:flex;gap:2px;margin:0 12px 8px;padding:3px;background:var(--well);border:1px solid var(--line);border-radius:8px}
+#atabs button{flex:1;min-height:40px;padding:0 2px;border:0;border-radius:5px;background:none;font-weight:600;color:var(--muted)}#atabs [aria-selected=true]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px var(--shadow)}
+#abody{overflow:hidden;border-top:1px solid var(--line);display:grid;grid-template-rows:auto minmax(0,1fr)}
+#amapbox{position:relative;height:38vh;min-height:190px;background:var(--well);border-bottom:1px solid var(--line);overflow:hidden;touch-action:none}#amap{position:absolute;inset:0;width:100%;height:100%}
+#amapbox>div{position:absolute;display:flex;gap:6px;align-items:center}#amtop{left:10px;top:8px}#ambot{right:10px;bottom:8px}#amapbox .btn{padding:4px 12px}
+#apane{overflow:auto;padding:14px 16px 48px;background:var(--panel)}#apane>*{max-width:760px;margin-inline:auto}
+#apane h2{font-size:25px;margin-bottom:10px}#apane h3{font-size:20px;margin:20px auto 8px}#apane p{color:var(--muted);margin-block:6px 10px}
+#apane label{display:block;margin-bottom:10px;font-weight:600}#apane label>input,#apane label>textarea,#apane label>select{display:block;width:100%;margin-top:3px}
+#author input:not([type=checkbox]),#author textarea,#author select{min-height:44px;padding:8px 10px;font:400 16px/1.4 var(--ui);color:var(--ink);background:var(--well);border:1px solid var(--line);border-radius:6px;max-width:100%}#author textarea{resize:vertical;min-height:84px;line-height:1.45;font-size:17px}
+#apane label.tick{display:inline-flex;gap:8px;align-items:center;min-height:44px;margin:0 16px 0 0;font-weight:500}#apane .tick input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:var(--accent)}#apane .tick input[type=number]{margin:0}.crd>textarea{display:block;width:100%}
+.rw{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center}.rw select,.rw input:not([type=checkbox]){flex:1 1 130px;width:0}.rw textarea{flex:1 1 100%}.rw .btn{padding:6px 12px}
+.crd{border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px!important;background:var(--bg)}
+.li{display:flex;width:100%;gap:10px;align-items:center;text-align:left;padding:10px 12px;min-height:48px;margin-bottom:6px!important;background:var(--bg);border:1px solid var(--line);border-radius:8px}.li span{color:var(--muted);flex:1;font-weight:400}.li b{font-weight:600}.li.stack{display:block}.li:hover{border-color:var(--muted)}
+.dp{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-bottom:10px!important}.dp button{min-height:44px;padding:0;background:var(--panel2);border:1px solid var(--line);border-radius:6px;font-weight:600}.dp .set{background:var(--accent);border-color:var(--accent-hi);color:var(--on)}
+#words{line-height:1.9;font-size:17px;color:var(--ink)!important}#words button{font:inherit;padding:0 1px;background:none;border:0;border-bottom:2px dotted var(--accent)}#words i{font-style:normal;color:var(--teal);font-weight:600}
+.prob{border-left:4px solid var(--alert)}.warn{border-left:4px solid #c58a1c}.hnd{fill:var(--teal);stroke:var(--panel);stroke-width:2;cursor:crosshair}.rub{stroke:var(--teal);stroke-width:3;stroke-dasharray:6 4}
+@media (max-width:600px){.rw.step>select:first-child{flex:1 1 75%}}
+@media (min-width:900px){#abody.two{grid-template:minmax(0,1fr)/minmax(0,1.2fr) minmax(360px,1fr)}#abody.two #amapbox{height:auto;border:0;border-right:1px solid var(--line)}#atabs{max-width:620px}}
+</style>
+<section id="author" hidden aria-label="Game editor"></section>
+
+<style>
 dialog{width:min(560px,calc(100% - 24px));max-height:88%;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);padding:18px;box-shadow:0 12px 40px var(--shadow)}
 dialog::backdrop{background:var(--scrim)}dialog h2{font-size:30px;margin-bottom:10px}dialog h3{font-size:21px;margin:20px 0 8px}
 dialog .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}dialog input{flex:1 1 180px;height:44px;padding:0 10px;font-size:16px;background:var(--well);border:1px solid var(--line);border-radius:6px}
@@ -125,6 +155,10 @@ dialog pre{white-space:pre-wrap;font:13px/1.5 var(--mono)}dialog a{color:var(--a
 
 <script src="zmachine.js"></script>
 <script src="atlas.js"></script>
+<script src="zcompile.js"></script>
+<script src="library.js"></script>
+<script src="example.js"></script>
 <script src="player.js"></script>
+<script src="author.js"></script>
 </body>
 </html>

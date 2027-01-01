@@ -20,3 +20,10 @@ for (const id in runs) {
   }
   console.log(`Zork ${id}: ok`);
 }
+// The editor's example: compile it, then win it.
+{
+  const { buildStory } = require('../library.js'), { EXAMPLE } = require('../example.js');
+  const g = new Game('u', buildStory(EXAMPLE).bytes, new Atlas(), ZMachine, { info: {} }); g.start(); let out = '';
+  for (const c of 'take lamp;turn on lamp;d;open box;take key;take coin;u;n;e;unlock door;e;take taper;w;light iron lamp'.split(';')) out += g.send(c);
+  assert(/The town is lit/.test(out)); console.log('Editor example: ok');
+}

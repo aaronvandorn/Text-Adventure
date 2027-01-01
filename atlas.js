@@ -106,7 +106,7 @@ function study(z) {
   const votes = {};
   for (let n = 1; n <= count; n++) if (Object.values(prop).some(p => z.prop(n, p))) votes[z.parent(n)] = (votes[z.parent(n)] || 0) + 1;
   const best = Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0];
-  const infocom = Object.keys(prop).length > 3 && votes[best] > 3;
+  const infocom = Object.keys(prop).length > 3 && votes[best] > 0;
   return { dirs: infocom ? prop : {}, rooms: infocom ? +best : 0, infocom, count };
 }
 
