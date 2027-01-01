@@ -127,7 +127,7 @@ function guessTitle(bytes, file) {
     return t;
   } catch { return name; }
 }
-let pending = null;
+let pending = null, ahead = null; // ahead: the spot a rewind left behind, until the next move
 async function picked(file) {
   if (!file) return;
   if (file.size < 2e7) { const h = new Uint8Array(await file.slice(0, 2).arrayBuffer()); if (h[0] === 80 && h[1] === 75) try { file = await unzipGame(await file.arrayBuffer()); } catch (e) { return toast(e.message); } }
@@ -170,7 +170,7 @@ async function open(id, fresh) {
   try { first = game.start(); } catch { game = null; drawShelf(); $('shelf').hidden = false; return toast('That file would not start. It may be damaged.'); }
   turns = []; played = false; LS.set('last', id);
   if (auto) {
-    try { game.load(game.z.unpack(auto.st)); turns = auto.turns; game.undos = (auto.undos || []).map(u => ({ s: game.z.unpack(u.s), line: u.line })); }
+    try { game.load(game.z.unpack(auto.st)); turns = auto.turns; game.undos = (auto.undos || []).map(u => ({ s: game.z.unpack(u.s), p: u.s, line: u.line })); }
     catch { game.start(); turns = [{ out: first }]; }
   } else turns = [{ out: first }];
   begin();
@@ -182,15 +182,22 @@ function playDraft(bytes, title) {
   turns = [{ out: game.start() }]; played = false; begin(); document.body.classList.add('draft'); $('gname').textContent = 'Edit';
 }
 function begin() {
+  ahead = null;
   game.authored = String.fromCharCode(...game.z.orig.subarray(56, 64)) === 'TAPEDECK';
   document.body.classList.toggle('choicey', game.authored && !game.study?.infocom);
   view.sel = 0; history = turns.map(t => t.cmd).filter(Boolean); hist = history.length;
   $('shelf').hidden = true; $('gname').textContent = game.info.title;
   drawLog(); refresh(true); arm('');
 }
+// As many rewind steps as fit beside the save, up to 60, so rewinding still works after the page is closed
+function keepUndos() {
+  const out = []; let size = 0;
+  for (let i = game.undos.length - 1; i >= 0 && out.length < 60; i--) { const u = game.undos[i]; u.p ||= game.z.pack(u.s); size += JSON.stringify(u.p).length; if (size > 110000) break; out.unshift({ s: u.p, line: u.line }); }
+  return out;
+}
 function autosave() {
   if (game.draft) return;
-  store.put(K('auto'), { ...stamp('Where you left off'), turns: turns.slice(-60), undos: game.undos.slice(-12).map(u => ({ s: game.z.pack(u.s), line: u.line })) });
+  store.put(K('auto'), { ...stamp('Where you left off'), turns: turns.slice(-61), undos: keepUndos() });
   store.put(K('atlas'), game.atlas);
 }
 const progress = s => s.status || 'move ' + s.moves;
@@ -207,7 +214,7 @@ const retire = () => $('log').querySelectorAll('.turn:not(:last-child) .choice')
 function turnHTML(t) {
   const died = /\*{4}\s+You have died/.test(t.out || '');
   return '<div class="turn">' + (t.cmd ? '<div class="cmd">' + esc(t.label || t.cmd) + '</div>' : '') + (t.note ? '<div class="note">' + esc(t.note) + '</div>' : '') +
-    (t.out ? '<div class="out">' + prose(t.out) + '</div>' : '') + (died ? '<p><button class="btn" data-do="undo">Undo that turn</button></p>' : '') + '</div>';
+    (t.out ? '<div class="out">' + prose(t.out) + '</div>' : '') + (died ? '<p><button class="btn" data-do="undo">Undo that turn</button> <button class="btn" data-do="rewind">Rewind further…</button></p>' : '') + '</div>';
 }
 function drawLog() { $('log').innerHTML = turns.map(turnHTML).join(''); retire(); requestAnimationFrame(() => $('story').scrollTop = 1e9); }
 function addTurn(t) {
@@ -223,16 +230,17 @@ function play(raw) {
   const line = raw.trim().replace(/\s+/g, ' '); if (!line || !game) return;
   if (history[history.length - 1] !== line) history.push(line); hist = history.length;
   $('cmd').value = ''; arm('');
-  const ui = { save: 'qsave', restore: 'menu', load: 'qload', undo: 'undo', restart: 'restart', quit: 'shelf', q: 'shelf', map: 'openmap' }[line.toLowerCase()];
+  const back = /^(?:rewind|undo) (\d+)(?: (?:moves?|turns?|steps?))?$/i.exec(line); if (back) return rewind(+back[1]);
+  const ui = { rewind: 'rewind', save: 'qsave', restore: 'menu', load: 'qload', undo: 'undo', restart: 'restart', quit: 'shelf', q: 'shelf', map: 'openmap' }[line.toLowerCase()];
   if (ui) return act[ui]();
-  if (game.ended) return toast('The game is over. Undo, load a save, or restart.');
+  if (game.ended) return toast('The game is over. Undo, rewind, load a save, or restart.');
   step(line);
 }
 function step(line) {
-  const out = game.send(expand(line)); played = true;
+  const out = game.send(expand(line)); played = true; ahead = null;
   if (out === null) { toast('That command crashes the original game, so it was taken back.'); return null; }
   const label = game.authored ? choiceText(line) : undefined;
-  addTurn({ cmd: line, label, out, ...(game.ended ? { note: 'The game has ended. Undo, load a save, or restart.' } : {}) });
+  addTurn({ cmd: line, label, room: game.room, out, ...(game.ended ? { note: 'The game has ended. Undo, rewind, load a save, or restart.' } : {}) });
   $('name').querySelectorAll('.reel').forEach(r => r.style.transform = 'rotate(' + turns.length * 120 + 'deg)');
   refresh(true); autosave(); return out;
 }
@@ -246,12 +254,29 @@ function travel(to) {
   }
   toast('Arrived: ' + game.atlas.title(to));
 }
+function rewind(n) {
+  const have = game.undos.length; if (!have) return toast('There are no moves to rewind.');
+  n = Math.floor(n); if (!(n > 0)) return toast('Choose how many moves to go back.');
+  const all = n > have; n = Math.min(n, have);
+  ahead ||= { s: game.z.snapshot(), undos: game.undos.slice(), turns: turns.slice(), ended: game.ended };
+  const to = game.undos[have - n]; game.undos.length = have - n; game.load(to.s); played = true;
+  turns = turns.slice(0, Math.max(0, turns.length - n)); if (!turns.length) turns = [{ note: 'Earlier text is no longer kept.' }];
+  drawLog(); refresh(true); arm(''); autosave(); toast('Back ' + n + (n === 1 ? ' move' : ' moves') + (all ? ', as far as it goes' : '') + ': ' + (game.atlas.title(game.here) || game.room));
+}
+function rewindDialog() {
+  const have = game.undos.length, n = Math.min(5, have);
+  const at = i => turns[turns.length - 1 - i]?.room, say = i => { const u = game.undos[have - i], t = turns[turns.length - i]; return u.line === 'load' && !t?.cmd ? 'Before loading a save' : 'Before “' + (t?.label || u.line) + '”'; };
+  dialog(`<div class="row"><h2 style="flex:1;margin:0">Rewind</h2><button class="btn" data-do="close">Close</button></div>
+   ${ahead ? '<div class="row"><button class="btn" data-do="forward">Return to where I was</button></div>' : ''}
+   ${have ? `<form class="row" id="rewindform"><button type="button" class="btn" data-by="-1" aria-label="Fewer moves">−</button><input id="rewindn" type="number" inputmode="numeric" min="1" max="${have}" value="${n}" aria-label="Moves to go back" style="flex:0 1 84px;text-align:center"><button type="button" class="btn" data-by="1" aria-label="More moves">+</button><button class="btn go" style="flex:1">Go back</button></form>
+   <p>You can go back up to ${have} ${have === 1 ? 'move' : 'moves'}. Or pick a moment:</p>` + Array.from({ length: Math.min(have, 100) }, (_, i) => i + 1).map(i => `<button class="moment" data-back="${i}"><span>${esc(say(i))}<small>${esc(at(i) || '')}</small></span><em>${i}</em></button>`).join('') : '<p>There are no moves to rewind yet.</p>'}`);
+}
 function loadSave(k) {
   const s = store.get(k); if (!s) return toast('Nothing saved yet.');
   const before = game.z.snapshot();
   try { const st = game.z.unpack(s.st); game.load(st); } catch { game.load(before); return toast('That save could not be read.'); }
-  game.undos.push({ s: before, line: 'load' }); played = true;
-  addTurn({ note: 'Loaded ' + s.name + ': ' + s.room + ', ' + progress(s), out: s.last }); refresh(true); autosave();
+  game.undos.push({ s: before, line: 'load' }); played = true; ahead = null;
+  addTurn({ room: game.room, note: 'Loaded ' + s.name + ': ' + s.room + ', ' + progress(s), out: s.last }); refresh(true); autosave();
 }
 
 /* ---------- controls ---------- */
@@ -269,7 +294,7 @@ function arm(verb) {
   armed = verb; document.body.classList.toggle('armed', !!verb);
   $('chips').innerHTML = verb
     ? `<button class="btn" data-verb="">✕</button><span>${cap(verb)} what? Tap a word above${game && heldNames().length ? ', or' : ''}</span>` + (game ? heldNames().map(n => `<button class="btn" data-obj="${esc(n)}">${esc(n)}</button>`).join('') : '')
-    : `<button class="btn" data-say="inventory">Inventory</button>` + VERBS.map(v => `<button class="btn" data-verb="${v}">${cap(v)}…</button>`).join('') + SAY.slice(1).map(s => `<button class="btn" data-say="${s}">${cap(s)}</button>`).join('');
+    : `<button class="btn" data-do="rewind">Rewind…</button><button class="btn" data-say="inventory">Inventory</button>` + VERBS.map(v => `<button class="btn" data-verb="${v}">${cap(v)}…</button>`).join('') + SAY.slice(1).map(s => `<button class="btn" data-say="${s}">${cap(s)}</button>`).join('');
   $('chips').scrollLeft = 0;
 }
 function refresh(follow) {
@@ -397,8 +422,8 @@ function menu() {
   ${ks.map(k => { const s = store.get(k); return `<div class="slot"><div>${esc(s.name)}<small>${esc(s.room)}, ${esc(progress(s))}, ${esc(when(store.time(k)))}</small></div><button class="btn" data-load="${esc(k)}">Load</button><button class="btn" data-del="${esc(k)}" aria-label="Delete ${esc(s.name)}">✕</button></div>`; }).join('') || '<p>No saves yet. The game also keeps your place by itself after every move.</p>'}
   <h3>Display</h3><div class="row"><button class="btn" data-do="scheme"></button><button class="btn" data-do="smaller">Smaller text</button><button class="btn" data-do="larger">Larger text</button><button class="btn" data-do="face">${prefs.face === 'mono' ? 'Book type' : 'Terminal type'}</button></div>
   <h3>Map</h3><div class="row"><button class="btn" data-do="hints">${prefs.hints ? 'Hide' : 'Show'} untried exits</button></div>
-  <h3>Game</h3><div class="row"><button class="btn" data-do="restart">Restart</button><button class="btn" data-do="copy">Copy transcript</button><button class="btn" data-do="shelf">Change tape</button><button class="btn" data-do="about">About</button></div>
-  <h3>Keyboard</h3><p>Up and down recall commands. Ctrl+S saves. With an empty line, Ctrl+Z undoes and the number pad walks. “x” means examine.</p>`);
+  <h3>Game</h3><div class="row"><button class="btn" data-do="rewind">Rewind…</button><button class="btn" data-do="restart">Restart</button><button class="btn" data-do="copy">Copy transcript</button><button class="btn" data-do="shelf">Change tape</button><button class="btn" data-do="about">About</button></div>
+  <h3>Keyboard</h3><p>Up and down recall commands. Ctrl+S saves. Type “rewind 5” to go back five moves. With an empty line, Ctrl+Z undoes and the number pad walks. “x” means examine.</p>`);
   applyPrefs();
 }
 const act = {
@@ -409,8 +434,11 @@ const act = {
   close() { dlg.close(); }, menu,
   pick() { if (dlg.open) dlg.close(); $('file').value = ''; $('file').click(); },
   shelf() { dlg.close?.(); if (game?.draft && $('shelf').hidden) { game = null; return Author.show(); } drawShelf(); $('shelf').hidden = false; },
+  rewind() { if (game) rewindDialog(); },
+  forward() { if (!ahead) return; const a = ahead; dlg.close(); game.load(a.s); game.undos = a.undos; game.ended = a.ended; turns = a.turns; ahead = null; drawLog(); refresh(true); arm(''); autosave(); toast('Back where you were'); },
   undo() {
     const line = game.undo(); if (line === null) return toast('Nothing to undo.');
+    ahead = null;
     turns.pop(); if (!turns.length) turns = [{ note: 'Earlier text is no longer kept.' }];
     drawLog(); refresh(true); autosave(); toast('Took back: ' + line);
   },
@@ -453,6 +481,8 @@ addEventListener('click', e => {
   if (b.classList.contains('w')) { if (armed) return play(armed + ' ' + b.textContent.toLowerCase()); const c = $('cmd'); c.value = (c.value.trimEnd() + ' ' + b.textContent.toLowerCase()).trimStart() + ' '; return; }
   if (d.do) act[d.do]();
   else if (d.dir) play(game.say(d.dir));
+  else if (d.back) { dlg.close(); rewind(+d.back); }
+  else if (d.by) { const i = $('rewindn'); i.value = Math.max(1, Math.min(+i.max, (+i.value || 0) + +d.by)); }
   else if (d.say) play(d.say);
   else if ('verb' in d) { arm(d.verb); $('cmd').value = d.verb ? d.verb + ' ' : ''; }
   else if (d.obj) play(armed + ' ' + d.obj);
@@ -470,6 +500,7 @@ addEventListener('submit', e => {
     store.put('tape-' + p.id, { title }); tapes.put(p.id, p.bytes).then(ok => ok || toast('This browser can’t keep files, so the tape lasts until you close the page')); open(p.id);
   }
   if (e.target.id === 'renameform') { const k = 'tape-' + e.target.dataset.id; store.put(k, { ...store.get(k), title: $('tapename').value.trim() || store.get(k).title }); dlg.close(); drawShelf(); }
+  if (e.target.id === 'rewindform') { const n = +$('rewindn').value; dlg.close(); rewind(n); }
   if (e.target.id === 'form') play($('cmd').value);
   if (e.target.id === 'slotform') { const s = stamp($('slotname').value.trim() || game.room); store.put(K('s' + Date.now()), s); dlg.close(); toast('Saved: ' + s.name); }
 });

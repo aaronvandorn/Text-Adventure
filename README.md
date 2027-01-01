@@ -4,7 +4,7 @@ A browser player for Zork I, II and III, running the unmodified compiled games f
 
 ## Features
 
-- **Quick save and load**, with the two previous quick saves kept, plus named saves, an autosave after every move, and turn-by-turn undo
+- **Quick save and load**, with the two previous quick saves kept, plus named saves, an autosave after every move, turn-by-turn undo, and rewind by any number of moves
 - **Automatic map** that draws only the rooms you have visited, on several levels, with room names, notes, dropped items and one-tap travel
 - **Phone controls**: compass pad, verb buttons and tap-a-word commands
 - **Blank tape**: load your own copy of another version 3 (`.z3`) game. The map works out its rooms, directions and player by itself
